@@ -71,10 +71,20 @@ fn number(text: &str) -> String {
     product.map_or_else(|_| text.to_owned(), |value| value.to_string())
 }
 
+/// Folders that hold no decision: what tools build, and what agents leave behind for themselves.
+fn aside(name: &str) -> bool {
+    const AGENTS: [&str; 18] = [
+        "claude", "codex", "opencode", "gemini", "qwen", "pi", "kilo", "kilocode", "crush", "kimi", "goose", "codebuddy", "factory", "forge", "letta", "vibe", "grok", "junie",
+    ];
+    matches!(name, ".git" | "node_modules" | "target" | "__pycache__")
+        || name.starts_with(".aider.")
+        || name.strip_prefix('.').is_some_and(|name| AGENTS.contains(&name))
+}
+
 fn files(root: &Path) -> BTreeMap<String, String> {
     WalkBuilder::new(root)
         .hidden(false)
-        .filter_entry(|entry| !matches!(entry.file_name().to_str(), Some(".git" | "node_modules" | "target" | ".claude" | ".opencode" | "__pycache__")))
+        .filter_entry(|entry| !entry.file_name().to_str().is_some_and(aside))
         .build()
         .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
@@ -186,6 +196,13 @@ mod tests {
 
     fn numbers(facts: &Facts, name: &str) -> Vec<String> {
         facts.numbers[name].iter().cloned().collect()
+    }
+
+    #[test]
+    fn what_an_agent_leaves_for_itself_is_no_decision() {
+        let found = attempt(&[(".aider.chat.history.md", "hello\n"), ("retry.mjs", "export const TRIES = 3;\n")]);
+        assert_eq!(found.stated["new files"], "retry.mjs");
+        assert!(aside(".letta") && aside(".crush") && !aside(".github") && !aside("letta"));
     }
 
     #[test]
