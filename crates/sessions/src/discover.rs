@@ -143,7 +143,11 @@ pub fn discover(repo: &Path) -> Vec<Source> {
         out.push(Source { agent: "aider".into(), file: aider, id: None, cwd: Some(repo.to_path_buf()) });
     }
 
-    out.extend(walk("captured", &hook::root(), is_jsonl));
+    let cline = walk("cline", &home().join(".cline/data/sessions"), |path| path.to_string_lossy().ends_with(".messages.json"));
+    // Cline's own log says more than what a hook recorded of the same work.
+    let logged = !cline.is_empty();
+    out.extend(cline);
+    out.extend(walk("captured", &hook::root(), |path| is_jsonl(path) && !(logged && path.parent().is_some_and(|dir| dir.ends_with("cline")))));
     out.retain(|source| source.cwd.as_deref().is_none_or(|cwd| related(cwd, repo)));
     out
 }
@@ -161,6 +165,7 @@ pub fn load(source: &Source) -> anyhow::Result<Session> {
         "codebuddy" => parse::codebuddy(&source.file),
         "forgecode" => parse::forge(&source.file, id, source.cwd.clone()),
         "aider" => parse::aider(&source.file),
+        "cline" => parse::cline(&source.file),
         "captured" => parse::captured(&source.file),
         agent => {
             let mut session = parse::messages(agent, &source.file, parse::records(&source.file)?);

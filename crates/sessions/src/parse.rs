@@ -24,6 +24,8 @@ pub fn text_of(content: &Value) -> String {
         Value::Object(part) => ["text", "output", "stdout", "content", "llmContent", "result", "error"]
             .iter()
             .filter_map(|key| part.get(*key))
+            // Crush wraps each part once more.
+            .chain(part.get("data").filter(|data| data.is_object()))
             .map(text_of)
             .find(|text| !text.is_empty())
             .unwrap_or_default(),
@@ -563,6 +565,22 @@ pub fn forge(file: &Path, id: &str, cwd: Option<PathBuf>) -> anyhow::Result<Sess
     Ok(session)
 }
 
+/// Cline: one JSON file per session, its folder in another beside it.
+pub fn cline(file: &Path) -> anyhow::Result<Session> {
+    let read = |path: &Path| anyhow::Ok(serde_json::from_slice::<Value>(&std::fs::read(path)?)?);
+    let mut log = read(file)?;
+    let mut list = log["messages"].as_array_mut().map(std::mem::take).unwrap_or_default();
+    for message in &mut list {
+        message["timestamp"] = message["ts"].as_i64().map(iso).into();
+    }
+    let mut session = messages("cline", file, list);
+    session.id = str_of(&log, &["sessionId"]).unwrap_or(&session.id).to_owned();
+    // The folder is kept beside the messages, in `<id>.json`.
+    let about = file.to_string_lossy().replace(".messages.json", ".json");
+    session.cwd = read(Path::new(&about)).ok().and_then(|about| str_of(&about, &["cwd", "workspace_root"]).map(PathBuf::from));
+    Ok(session)
+}
+
 /// The log `hook` writes: one flat record per event.
 pub fn captured(file: &Path) -> anyhow::Result<Session> {
     let mut log = Log::new();
@@ -617,6 +635,23 @@ mod tests {
         let text: Vec<String> = lines.iter().map(Value::to_string).collect();
         std::fs::write(file.path(), text.join("\n")).unwrap();
         file
+    }
+
+    #[test]
+    fn cline_keeps_its_folder_beside_the_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("1.messages.json");
+        let log = json!({"sessionId": "1", "messages": [
+            {"id": "a", "role": "user", "ts": 1_797_966_891_572_i64, "content": [{"type": "text", "text": "use zod"}]},
+            {"id": "b", "role": "assistant", "content": [{"type": "tool_use", "id": "c", "name": "read_files", "input": {"files": [{"path": "a"}]}}]},
+            {"id": "d", "role": "user", "content": [{"type": "tool_result", "tool_use_id": "c", "content": [{"query": "a", "result": "", "error": "ENOENT", "success": false}]}]},
+        ]});
+        std::fs::write(&file, log.to_string()).unwrap();
+        std::fs::write(dir.path().join("1.json"), r#"{"cwd": "/r"}"#).unwrap();
+        let session = cline(&file).unwrap();
+        assert_eq!((session.id.as_str(), session.cwd.as_deref()), ("1", Some(Path::new("/r"))));
+        assert_eq!(kinds(&session), ["user:use zod", "call:read_files", "result:ENOENT:false"]);
+        assert_eq!(session.events[0].at.as_deref(), Some("2026-12-22T19:14:51.572Z"));
     }
 
     #[test]
@@ -756,10 +791,11 @@ mod tests {
         ]);
         assert_eq!(kinds(&goose), ["call:developer__shell", "result:a.rs:false"]);
         let crush = messages("crush", path, vec![
+            json!({"role":"user","content":[{"type":"text","data":{"text":"use zod"}}]}),
             json!({"role":"assistant","content":[{"type":"tool_call","data":{"id":"t","name":"view","input":"{\"file_path\":\"a\"}"}}]}),
             json!({"role":"tool","content":[{"type":"tool_result","data":{"tool_call_id":"t","content":"file not found","is_error":true}}]}),
         ]);
-        assert_eq!(kinds(&crush), ["call:view", "result:file not found:true"]);
+        assert_eq!(kinds(&crush), ["user:use zod", "call:view", "result:file not found:true"]);
         let qwen = messages("qwen", path, vec![
             json!({"type":"assistant","message":{"role":"model","parts":[{"functionCall":{"id":"t","name":"glob","args":{"pattern":"*.x"}}}]}}),
             json!({"type":"tool_result","message":{"role":"user","parts":[{"functionResponse":{"id":"t","response":{"output":"No files found"}}}]}}),

@@ -1,5 +1,5 @@
 //! Just enough shell to know what an agent's command line meant: which simple
-//! commands it ran, from which folder, and which files its heredocs wrote.
+//! commands it ran, from which folder, and which files it wrote.
 
 /// A simple command: its words, and the folder a preceding `cd` moved to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,7 +10,7 @@ pub struct Simple {
     pub piped: bool,
 }
 
-/// A file written with `cat > file <<EOF` or `tee file <<EOF`.
+/// A file written with `cat > file <<EOF`, `tee file <<EOF` or `echo '...' > file`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Heredoc {
     pub path: String,
@@ -18,7 +18,7 @@ pub struct Heredoc {
     pub cd: Option<String>,
 }
 
-/// Splits a script into simple commands and the files its heredocs write.
+/// Splits a script into simple commands and the files it writes.
 pub fn parse(script: &str) -> (Vec<Simple>, Vec<Heredoc>) {
     let (code, bodies) = lift_heredocs(script);
     let mut commands = Vec::new();
@@ -40,6 +40,10 @@ pub fn parse(script: &str) -> (Vec<Simple>, Vec<Heredoc>) {
             && let Some(body) = bodies.get(index)
         {
             files.push(Heredoc { path, body: body.clone(), cd: cd.clone() });
+            continue;
+        }
+        if let Some((path, body)) = printed(&words) {
+            files.push(Heredoc { path, body, cd: cd.clone() });
             continue;
         }
         commands.push(Simple { words, cd: cd.clone(), piped });
@@ -78,6 +82,28 @@ fn heredoc_target(words: &[String]) -> Option<String> {
         "tee" => words[1..].iter().find(|word| !word.starts_with(['-', '>', '\u{1}'])).cloned(),
         _ => None,
     }
+}
+
+/// The file and text of `echo text > file` or `printf format text > file`.
+fn printed(words: &[String]) -> Option<(String, String)> {
+    let printf = words[0] == "printf";
+    if !printf && words[0] != "echo" {
+        return None;
+    }
+    let at = words.iter().position(|word| word == ">" || word == ">>")?;
+    let path = words.get(at + 1).filter(|path| !path.starts_with("/dev/"))?;
+    let mut said = &words[1..at];
+    let mut escapes = printf;
+    while let Some((flag, rest)) = said.split_first().filter(|(word, _)| !printf && matches!(word.as_str(), "-e" | "-n" | "-ne" | "-en" | "-E")) {
+        escapes |= flag.contains('e');
+        said = rest;
+    }
+    // The format only says how to lay out the words after it.
+    if printf && said.len() > 1 && said[0].contains('%') {
+        said = &said[1..];
+    }
+    let text = said.join(if printf { "\n" } else { " " });
+    Some((path.clone(), if escapes { text.replace("\\n", "\n") } else { text }))
 }
 
 fn lift_heredocs(script: &str) -> (String, Vec<String>) {
@@ -238,6 +264,17 @@ fn words(command: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn printed_text_is_written_too() {
+        let files = |script: &str| parse(script).1.into_iter().map(|file| (file.path, file.body)).collect::<Vec<_>>();
+        let one = |path: &str, body: &str| vec![(path.to_owned(), body.to_owned())];
+        assert_eq!(files(r#"cd app && echo 'import { z } from "zod";' > a.mjs"#), one("a.mjs", r#"import { z } from "zod";"#));
+        assert_eq!(files(r"echo -e 'one\ntwo' >> a.mjs"), one("a.mjs", "one\ntwo"));
+        assert_eq!(files(r"printf '%s\n' 'one' 'two' > a.mjs"), one("a.mjs", "one\ntwo"));
+        assert_eq!(files(r"printf 'one\ntwo\n' > a.mjs"), one("a.mjs", "one\ntwo\n"));
+        assert!(files("echo done > /dev/null; echo 'a > b'; echo '> x'").is_empty());
+    }
 
     #[test]
     fn follows_cd_and_pipes() {
