@@ -1,5 +1,6 @@
 [package]
 name = "unsaid"
+version = "0.1.1"
 description = "Gives one prompt to several coding agents and finds the decisions it left open"
 repository = "https://github.com/pzzaworks/unsaid"
 homepage = "https://unsaid.pzza.works"
@@ -8,7 +9,6 @@ readme = "../../README.md"
 keywords = ["ai-agents", "coding-agent", "claude-code", "codex", "prompt"]
 categories = ["development-tools", "command-line-utilities"]
 authors.workspace = true
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

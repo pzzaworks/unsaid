@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://unsaid.pzza.works"><img src="assets/banner.webp" alt="Unsaid - a login lockout prompt, and what it never said: after 5 tries, for 15 minutes" width="100%" /></a>
+  <a href="https://unsaid.pzza.works"><img src="https://unsaid.pzza.works/banner.webp" alt="Unsaid - a login lockout prompt, and what it never said: after 5 tries, for 15 minutes" width="100%" /></a>
 </p>
 
 <h3 align="center">Find the decisions your prompt left open.</h3>
@@ -161,7 +161,7 @@ cargo test
 cargo clippy --all-targets
 ```
 
-The prompts and probes are in [`experiments`](experiments).
+The prompts and probes are in [`experiments`](https://github.com/pzzaworks/unsaid/tree/main/experiments).
 
 ## Community and contributing
 
