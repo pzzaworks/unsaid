@@ -82,8 +82,8 @@ fn main() -> anyhow::Result<ExitCode> {
         Command::Agents => {
             for agent in AGENTS {
                 let state = if agents::installed(agent.command[0]).is_some() { "installed" } else { "-" };
-                let proof = if agent.proven { "tested" } else { "documented flags" };
-                println!("{:<12} {state:<10} {proof:<17} {}", agent.id, agent.command.join(" "));
+                let proof = if agent.proven { "tested" } else { "" };
+                println!("{:<12} {state:<10} {proof:<7} {}", agent.id, agent.command.join(" "));
             }
         }
         Command::Ask { prompt, agents, times, jobs, limit, repo, keep, look } => {

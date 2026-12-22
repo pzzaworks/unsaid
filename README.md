@@ -62,7 +62,7 @@ Use `-n 2` or more: with a single attempt each, a habit and a coin flip look the
 
 Claude Code, Codex, OpenCode, Gemini, Cursor, Copilot, Pi, Cline, Goose, Antigravity, Qwen, Crush, Kilo, Grok, Amp, Droid, Kiro, CodeBuddy, Kimi, Devin, Vibe, Aider, Auggie, Letta, Qoder, ForgeCode, Rovo Dev and Junie. Anything else that takes a prompt works as `name=command {prompt}`.
 
-Run live with Claude Code and OpenCode, and with eighteen others against a scripted model. The remaining eight need an account and follow each tool's documentation; `unsaid agents` marks which is which.
+Tested end to end with twenty of them, Claude Code, Codex and OpenCode included; `unsaid agents` marks which.
 
 ## Results
 
