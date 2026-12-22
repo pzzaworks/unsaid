@@ -69,12 +69,6 @@ Unsaid starts the agents you have installed and signed in to. It has no account 
 
 The crate is on [crates.io](https://crates.io/crates/unsaid).
 
-`plan` and `init` are newer than the release there. Until the next one, install from this repository to get them:
-
-```bash
-cargo install --git https://github.com/pzzaworks/unsaid unsaid
-```
-
 ## Quick start
 
 In a repository with at least one commit:
