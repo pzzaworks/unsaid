@@ -9,6 +9,7 @@ use anyhow::{Context, bail};
 use serde_json::{Value, json};
 
 use crate::action::{Action, actions};
+use crate::model::{Event, EventKind, Session};
 use crate::parse::{iso, text_of};
 
 /// Where captured sessions live.
@@ -72,9 +73,12 @@ pub fn record(agent: &str, payload: &Value) -> Option<Value> {
             }
         };
         // Copilot sends a failed call's message instead of its output.
-        let complaint = first(payload, &["error", "tool_error"]).as_str().or_else(|| payload["error"]["message"].as_str());
+        let complaint = first(payload, &["error", "tool_error", "error_message"]).as_str().or_else(|| payload["error"]["message"].as_str());
         let text = if text.is_empty() { complaint.unwrap_or_default().to_owned() } else { text };
-        let failed = complaint.is_some() || output[0]["success"] == false || event.contains("fail") || output["is_error"] == true || output["resultType"] == "failure";
+        // Gemini keeps the full message beside a vaguer one for the model.
+        let inner = output["error"]["message"].as_str();
+        let text = inner.map_or(text, str::to_owned);
+        let failed = complaint.is_some() || inner.is_some() || output[0]["success"] == false || event.contains("fail") || output["is_error"] == true || output["resultType"] == "failure";
         let mut record = base("tool", text);
         record["name"] = json!(name);
         record["input"] = first(call, &["tool_input", "toolArgs", "toolInput", "input"]).clone();
@@ -86,6 +90,23 @@ pub fn record(agent: &str, payload: &Value) -> Option<Value> {
     }
     let prompt = first(payload, &["prompt", "user_prompt"]).as_str()?;
     Some(base("user", prompt.to_owned()))
+}
+
+/// The call a payload reports, as a session of its own: the call and its answer.
+pub fn moment(agent: &str, payload: &Value) -> Option<Session> {
+    let record = record(agent, payload).filter(|record| record["role"] == "tool")?;
+    let cwd = record["cwd"].as_str().map(PathBuf::from);
+    let call = EventKind::Call { id: "now".into(), name: record["name"].as_str()?.to_owned(), input: record["input"].clone() };
+    let answer = EventKind::Result { call: "now".into(), text: record["text"].as_str().unwrap_or_default().to_owned(), error: record["error"] == true };
+    let events = [call, answer].map(|kind| Event { cwd: cwd.clone(), at: None, kind });
+    Some(Session { agent: agent.to_owned(), id: "now".into(), cwd, sidechain: false, events: events.into() })
+}
+
+/// The project a folder belongs to: the nearest one above it with a `.git`,
+/// or the folder itself.
+pub fn project(folder: &Path) -> PathBuf {
+    let folder = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+    folder.ancestors().find(|dir| dir.join(".git").exists()).map_or_else(|| folder.clone(), Path::to_path_buf)
 }
 
 /// Appends one hook payload to the captured log and returns the file.
@@ -181,6 +202,22 @@ mod tests {
         assert!(about_to("junie", "Read", "here.ts".into()).is_none());
         assert!(about_to("junie", "Write", "gone.ts".into()).is_none());
         assert!(about_to("other", "Read", "gone.ts".into()).is_none());
+    }
+
+    #[test]
+    fn a_payload_is_a_session_of_one_call() {
+        let payload = json!({"hook_event_name":"PostToolUseFailure","cwd":"/r","tool_name":"Read","tool_input":{"file_path":"/r/a"},"error":"File does not exist."});
+        let session = moment("claude", &payload).unwrap();
+        assert_eq!(session.result_of(0), Some(("File does not exist.", true)));
+        assert!(moment("claude", &json!({"hook_event_name":"UserPromptSubmit","prompt":"hi"})).is_none());
+    }
+
+    #[test]
+    fn prefers_the_full_message_of_a_failure() {
+        let payload = json!({"hook_event_name":"AfterTool","session_id":"1","cwd":"/r","tool_name":"read_file","tool_input":{"file_path":"/r/a"},
+            "tool_response":{"llmContent":"Could not read file.","returnDisplay":"File not found.","error":{"message":"File not found: /r/a","type":"file_not_found"}}});
+        let kept = record("gemini", &payload).unwrap();
+        assert_eq!((&kept["text"], &kept["error"]), (&json!("File not found: /r/a"), &json!(true)));
     }
 
     #[test]

@@ -3,13 +3,16 @@
 //! Every agent stores its transcripts differently. This crate turns them into
 //! a [`Session`]: an ordered list of what the user said, what the agent said,
 //! which tools it called and what those tools answered. Agents without a
-//! readable local log can be captured through their hooks (see [`hook`]).
+//! readable local log can be captured through their hooks (see [`hook`]). [`setup`]
+//! registers a tool with those hooks and [`reply`] answers through them.
 
 pub mod action;
 pub mod discover;
 pub mod hook;
 pub mod model;
 pub mod parse;
+pub mod reply;
+pub mod setup;
 pub mod shell;
 
 pub use action::{Action, actions};

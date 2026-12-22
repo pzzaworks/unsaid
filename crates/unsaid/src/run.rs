@@ -11,6 +11,22 @@ use anyhow::{Context, bail};
 
 use crate::agents::Runner;
 
+/// Set for everything unsaid starts, so that an agent cannot start it again.
+const INSIDE: &str = "UNSAID_RUN";
+/// The same sign as a file above the copies, for agents whose work happens in
+/// a background service that never sees the variable.
+const SIGN: &str = ".unsaid-run";
+
+/// Fails when this process was started by an attempt.
+pub fn outside(repo: &Path) -> anyhow::Result<()> {
+    let here = std::env::current_dir()?;
+    let signed = [&here, repo].into_iter().flat_map(Path::ancestors).any(|dir| dir.join(SIGN).exists());
+    if signed || std::env::var_os(INSIDE).is_some() {
+        bail!("this is already inside an unsaid run; answer the prompt you were given instead");
+    }
+    Ok(())
+}
+
 /// One finished attempt at the task.
 #[derive(Debug, Clone)]
 pub struct Candidate {
@@ -19,6 +35,13 @@ pub struct Candidate {
     pub agent: String,
     pub dir: PathBuf,
     pub base: PathBuf,
+}
+
+impl Candidate {
+    /// What the agent printed as its answer, when the plan kept it apart.
+    pub fn answer(&self) -> anyhow::Result<String> {
+        Ok(String::from_utf8_lossy(&std::fs::read(self.dir.with_extension("out"))?).into_owned())
+    }
 }
 
 fn git(dir: &Path, args: &[&str]) -> anyhow::Result<()> {
@@ -42,7 +65,7 @@ pub fn copy(repo: &Path, to: &Path) -> anyhow::Result<()> {
 fn supervise(mut command: Command, limit: Duration) -> anyhow::Result<bool> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = command.stdin(Stdio::null()).spawn().with_context(|| format!("cannot start {:?}", command.get_program()))?;
+    let mut child = command.env(INSIDE, "1").stdin(Stdio::null()).spawn().with_context(|| format!("cannot start {:?}", command.get_program()))?;
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
@@ -66,12 +89,16 @@ pub struct Plan<'a> {
     pub jobs: usize,
     pub limit: Duration,
     pub work: &'a Path,
+    /// Keep what an agent prints as its answer apart from its progress.
+    pub apart: bool,
 }
 
 /// Every attempt that finished. Failed ones are reported and left out.
 pub fn run(plan: &Plan) -> anyhow::Result<Vec<Candidate>> {
     let base = plan.work.join("base");
     copy(plan.repo, &base)?;
+    let sign = plan.work.join(SIGN);
+    File::create(&sign)?;
     let attempts: Vec<(usize, &Runner)> = (1..=plan.times).flat_map(|time| plan.runners.iter().map(move |runner| (time, runner))).collect();
     let next = AtomicUsize::new(0);
     let done = Mutex::new(Vec::new());
@@ -95,6 +122,7 @@ pub fn run(plan: &Plan) -> anyhow::Result<Vec<Candidate>> {
             });
         }
     });
+    std::fs::remove_file(&sign)?;
     let mut done = done.into_inner().expect("no panics while held");
     done.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(done)
@@ -102,11 +130,14 @@ pub fn run(plan: &Plan) -> anyhow::Result<Vec<Candidate>> {
 
 fn attempt(plan: &Plan, runner: &Runner, dir: &Path, log: &Path) -> anyhow::Result<()> {
     copy(plan.repo, dir)?;
-    let output = File::create(log)?;
+    let progress = File::create(log)?;
+    let answer = dir.with_extension("out");
+    let output = if plan.apart { File::create(&answer)? } else { progress.try_clone()? };
     let mut command = Command::new(&runner.command[0]);
-    command.args(runner.args(plan.prompt)).current_dir(dir).stdout(output.try_clone()?).stderr(output);
+    command.args(runner.args(plan.prompt)).current_dir(dir).stdout(output).stderr(progress);
     if !supervise(command, plan.limit)? {
-        let text = std::fs::read_to_string(log).unwrap_or_default();
+        let mut text = std::fs::read_to_string(log).unwrap_or_default();
+        text.push_str(&std::fs::read_to_string(answer).unwrap_or_default());
         bail!("it failed: {}", text.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("no output"));
     }
     Ok(())
@@ -149,7 +180,7 @@ mod tests {
         std::fs::write(&script, "echo \"$1\" > out.txt").unwrap();
         let good = Runner { name: "good".into(), command: vec!["sh".into(), script.to_string_lossy().into(), "{prompt}".into()] };
         let bad = Runner { name: "bad".into(), command: vec!["false".into(), "{prompt}".into()] };
-        let plan = Plan { repo: repo.path(), prompt: "hello there", runners: &[good, bad], times: 2, jobs: 4, limit: Duration::from_secs(20), work: work.path() };
+        let plan = Plan { repo: repo.path(), prompt: "hello there", runners: &[good, bad], times: 2, jobs: 4, limit: Duration::from_secs(20), work: work.path(), apart: false };
         let done = run(&plan).unwrap();
         assert_eq!(done.iter().map(|item| item.name.as_str()).collect::<Vec<_>>(), ["good#1", "good#2"]);
         assert_eq!(std::fs::read_to_string(done[0].dir.join("out.txt")).unwrap(), "hello there\n");

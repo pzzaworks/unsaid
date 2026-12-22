@@ -16,6 +16,8 @@ pub enum Nature {
     Habit,
     /// One attempt per agent, so the two cannot be told apart.
     Split,
+    /// Worded differently in a plan; only a reader can tell whether they differ.
+    Unclear,
 }
 
 #[derive(Debug, Serialize)]
@@ -39,13 +41,28 @@ pub struct Assumption {
     pub observed: bool,
 }
 
+/// A decision only one attempt named.
 #[derive(Debug, Serialize)]
+pub struct Raised {
+    pub question: String,
+    pub answer: String,
+    pub attempt: String,
+}
+
+#[derive(Debug, Default, Serialize)]
 pub struct Reading {
     pub attempts: Vec<String>,
     pub split: Vec<Decision>,
     pub assumed: Vec<Assumption>,
     /// Shared answers that the prompt does contain.
     pub said: Vec<Assumption>,
+    /// Plans only: code that one attempt alone wrote is its own idea, but a
+    /// question that one alone names is still open.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub raised: Vec<Raised>,
+    /// Read from plans rather than from finished code.
+    #[serde(skip)]
+    pub planned: bool,
 }
 
 pub struct Attempt {
@@ -57,19 +74,20 @@ pub struct Attempt {
 }
 
 const ABSENT: &str = "not decided";
+pub const UNRAISED: &str = "not mentioned";
 // Numbers every program is full of.
 const PLAIN: &[&str] = &["-1", "0", "1", "2", "10", "16", "32", "60", "64", "100", "1000", "1024", "3600", "60000"];
 
 /// Normalized entropy of how the attempts spread over the answers.
-fn spread(counts: &[usize], total: usize) -> f64 {
+pub fn spread(counts: &[usize], total: usize) -> f64 {
     let entropy: f64 = counts.iter().map(|count| *count as f64 / total as f64).map(|share| -share * share.log2()).sum();
     if total > 1 { entropy / (total as f64).log2() } else { 0.0 }
 }
 
-fn nature(attempts: &[Attempt], answers: &[String]) -> Nature {
+pub fn nature<'a>(answers: impl Iterator<Item = (&'a str, &'a str)>) -> Nature {
     let mut own: BTreeMap<&str, (usize, BTreeSet<&str>)> = BTreeMap::new();
-    for (attempt, answer) in attempts.iter().zip(answers) {
-        let entry = own.entry(&attempt.agent).or_default();
+    for (agent, answer) in answers {
+        let entry = own.entry(agent).or_default();
         entry.0 += 1;
         entry.1.insert(answer);
     }
@@ -100,7 +118,7 @@ fn duration(value: &str, names: &BTreeSet<&str>) -> Option<String> {
 }
 
 /// Whether the prompt holds an answer as a whole word.
-fn said(prompt: &str, answer: &str) -> bool {
+pub fn said(prompt: &str, answer: &str) -> bool {
     let word = |c: char| c.is_alphanumeric() || c == '.';
     prompt.match_indices(answer).any(|(at, _)| {
         let before = prompt[..at].chars().next_back();
@@ -112,7 +130,7 @@ fn said(prompt: &str, answer: &str) -> bool {
 }
 
 pub fn read(attempts: &[Attempt], prompt: &str) -> Reading {
-    let mut out = Reading { attempts: attempts.iter().map(|attempt| attempt.name.clone()).collect(), split: Vec::new(), assumed: Vec::new(), said: Vec::new() };
+    let mut out = Reading { attempts: attempts.iter().map(|attempt| attempt.name.clone()).collect(), ..Reading::default() };
     for observed in [true, false] {
         let side = |attempt: &'_ Attempt| if observed { attempt.observed.clone() } else { attempt.facts.stated.clone() };
         compare(attempts, &attempts.iter().map(side).collect::<Vec<_>>(), observed, prompt, &mut out);
@@ -157,7 +175,7 @@ fn compare(attempts: &[Attempt], sides: &[Answers], observed: bool, prompt: &str
         let counts: Vec<usize> = groups.values().map(Vec::len).collect();
         let mut groups: Vec<_> = groups.into_iter().map(|(answer, names)| (answer.to_owned(), names)).collect();
         groups.sort_by_key(|(answer, names)| (answer == ABSENT, std::cmp::Reverse(names.len())));
-        out.split.push(Decision { question: question.clone(), nature: nature(attempts, &answers), spread: spread(&counts, attempts.len()), answers: groups, observed });
+        out.split.push(Decision { question: question.clone(), nature: nature(attempts.iter().zip(&answers).map(|(attempt, answer)| (attempt.agent.as_str(), answer.as_str()))), spread: spread(&counts, attempts.len()), answers: groups, observed });
     }
 }
 
@@ -187,18 +205,25 @@ fn shared_numbers(attempts: &[Attempt], prompt: &str, out: &mut Reading) {
 /// The open questions as a block to finish and paste under the prompt.
 pub fn brief(reading: &Reading) -> String {
     let flat = |answer: &str| answer.lines().collect::<Vec<_>>().join(" / ");
-    let mut out = String::from("Decide these before the next run:\n\n");
-    for decision in &reading.split {
-        let answers: Vec<String> = decision.answers.iter().filter(|(answer, _)| answer != ABSENT).map(|(answer, _)| flat(answer)).collect();
-        out.push_str(&format!("- {}: {}?\n", decision.question, answers.join(" or ")));
-    }
-    if !reading.assumed.is_empty() {
-        out.push_str("\nConfirm or change these; every attempt assumed them:\n\n");
-        for item in &reading.assumed {
-            out.push_str(&format!("- {}: {}\n", item.question, flat(&item.answer)));
+    let mut parts = Vec::new();
+    let mut part = |title: &str, lines: Vec<String>| {
+        if !lines.is_empty() {
+            parts.push(format!("{title}:\n\n{}", lines.concat()));
         }
-    }
-    out
+    };
+    let (unclear, split): (Vec<&Decision>, Vec<&Decision>) = reading.split.iter().partition(|decision| decision.nature == Nature::Unclear);
+    let ask = |decision: &&Decision| {
+        let answers: Vec<String> = decision.answers.iter().filter(|(answer, _)| answer != ABSENT && answer != UNRAISED).map(|(answer, _)| flat(answer)).collect();
+        format!("- {}: {}?\n", decision.question, answers.join(" or "))
+    };
+    part(if reading.planned { "Decide these before any code is written" } else { "Decide these before the next run" }, split.iter().map(ask).collect());
+    part("Worded differently; decide the ones that really differ", unclear.iter().map(ask).collect());
+    let who = if reading.planned { "everyone who raised them chose the same" } else { "every attempt assumed them" };
+    let assumed = reading.assumed.iter().map(|item| format!("- {}: {}\n", item.question, flat(&item.answer)));
+    part(&format!("Confirm or change these; {who}"), assumed.collect());
+    let raised = reading.raised.iter().map(|item| format!("- {}: {} ({})\n", item.question, item.answer, item.attempt));
+    part("Only one attempt named these, so nothing is known about the others", raised.collect());
+    if parts.is_empty() { "No open question found.\n".into() } else { parts.join("\n") }
 }
 
 #[cfg(test)]

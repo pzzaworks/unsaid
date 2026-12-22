@@ -2,6 +2,8 @@
 
 mod agents;
 mod facts;
+mod init;
+mod plan;
 mod run;
 mod split;
 
@@ -14,7 +16,7 @@ use clap::{Args, Parser, Subcommand};
 
 use agents::{AGENTS, Runner};
 use run::{Candidate, Plan};
-use split::{Attempt, Nature, Reading};
+use split::{Attempt, Decision, Nature, Reading};
 
 #[derive(Parser)]
 #[command(version, about = "Gives one prompt to several coding agents and reads where they disagree")]
@@ -24,15 +26,21 @@ struct Cli {
 }
 
 #[derive(Args)]
-struct Look {
-    /// A shell command to run in every result; its output is compared too.
-    #[arg(long = "probe")]
-    probes: Vec<String>,
+struct Format {
     /// Print the open questions as a list to answer and add to the prompt.
     #[arg(long, conflicts_with = "json")]
     brief: bool,
     #[arg(long)]
     json: bool,
+}
+
+#[derive(Args)]
+struct Look {
+    /// A shell command to run in every result; its output is compared too.
+    #[arg(long = "probe")]
+    probes: Vec<String>,
+    #[command(flatten)]
+    format: Format,
 }
 
 #[derive(Subcommand)]
@@ -59,6 +67,25 @@ enum Command {
         #[command(flatten)]
         look: Look,
     },
+    /// Ask every agent only for the decisions it would make, without any code.
+    Plan {
+        prompt: String,
+        /// Agents to ask: `claude`, `opencode:some/model`, or `name=cmd {prompt}`.
+        #[arg(long, value_delimiter = ',', required = true)]
+        agents: Vec<String>,
+        /// Answers per agent. Two or more tell a habit from a coin flip.
+        #[arg(long, short = 'n', default_value_t = 1)]
+        times: usize,
+        #[arg(long, default_value_t = 4)]
+        jobs: usize,
+        /// Minutes before an agent is stopped.
+        #[arg(long, default_value_t = 5)]
+        limit: u64,
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[command(flatten)]
+        format: Format,
+    },
     /// Read results you already have: folders that started from the same base.
     Compare {
         #[arg(long)]
@@ -74,6 +101,15 @@ enum Command {
     },
     /// List the agents this tool can start.
     Agents,
+    /// Install the skill that tells coding agents when to use `unsaid plan`.
+    Init {
+        /// Write to this project's folders rather than to your home folder.
+        #[arg(long)]
+        project: bool,
+        /// Delete the skill again.
+        #[arg(long)]
+        remove: bool,
+    },
 }
 
 fn main() -> anyhow::Result<ExitCode> {
@@ -87,17 +123,7 @@ fn main() -> anyhow::Result<ExitCode> {
             }
         }
         Command::Ask { prompt, agents, times, jobs, limit, repo, keep, look } => {
-            let runners = agents.iter().map(|spec| Runner::parse(spec)).collect::<anyhow::Result<Vec<_>>>()?;
-            for runner in &runners {
-                let program = &runner.command[0];
-                if !program.contains('/') && agents::installed(program).is_none() {
-                    bail!("{program} is not installed");
-                }
-            }
-            if runners.len() * times < 2 {
-                bail!("one attempt cannot disagree; add an agent or use -n 2");
-            }
-            let repo = repo.canonicalize()?;
+            let (runners, repo) = ready(&agents, times, &repo, false)?;
             let temporary = tempfile::Builder::new().prefix("unsaid-").tempdir()?;
             let work = match &keep {
                 Some(dir) => {
@@ -107,12 +133,31 @@ fn main() -> anyhow::Result<ExitCode> {
                 None => temporary.path().canonicalize()?,
             };
             eprintln!("{} attempts", runners.len() * times);
-            let plan = Plan { repo: &repo, prompt: &prompt, runners: &runners, times, jobs, limit: Duration::from_secs(limit * 60), work: &work };
+            let plan = Plan { repo: &repo, prompt: &prompt, runners: &runners, times, jobs, limit: Duration::from_secs(limit * 60), work: &work, apart: false };
             let candidates = run::run(&plan)?;
             if candidates.len() < 2 {
                 bail!("fewer than two attempts finished, so there is nothing to compare");
             }
-            show(&read(&candidates, &look.probes, &prompt), &look)?;
+            show(&read(&candidates, &look.probes, &prompt), &look.format)?;
+        }
+        Command::Plan { prompt, agents, times, jobs, limit, repo, format } => {
+            let (runners, repo) = ready(&agents, times, &repo, true)?;
+            let temporary = tempfile::Builder::new().prefix("unsaid-").tempdir()?;
+            let work = temporary.path().canonicalize()?;
+            let asked = plan::instruction(&prompt);
+            eprintln!("{} plans", runners.len() * times);
+            let plan = Plan { repo: &repo, prompt: &asked, runners: &runners, times, jobs, limit: Duration::from_secs(limit * 60), work: &work, apart: true };
+            let mut answers = Vec::new();
+            for candidate in run::run(&plan)? {
+                match plan::choices(&candidate.answer()?) {
+                    Some(choices) => answers.push(plan::Answer { name: candidate.name, agent: candidate.agent, choices }),
+                    None => eprintln!("  {} left out: no list of decisions in its answer", candidate.name),
+                }
+            }
+            if answers.len() < 2 {
+                bail!("fewer than two agents stated their decisions, so there is nothing to compare");
+            }
+            show(&plan::read(&answers, &prompt), &format)?;
         }
         Command::Compare { base, results, prompt, look } => {
             let base = base.canonicalize().context("the base folder")?;
@@ -122,10 +167,35 @@ fn main() -> anyhow::Result<ExitCode> {
                 Ok(Candidate { name: name.into(), agent: name.split('#').next().unwrap_or(name).into(), dir, base: base.clone() })
             };
             let candidates = results.iter().map(candidate).collect::<anyhow::Result<Vec<_>>>()?;
-            show(&read(&candidates, &look.probes, &prompt), &look)?;
+            show(&read(&candidates, &look.probes, &prompt), &look.format)?;
+        }
+        Command::Init { project, remove } => {
+            let root = init::root(project)?;
+            if remove {
+                init::remove(&root)?;
+            } else if !init::install(&root)? {
+                return Ok(ExitCode::FAILURE);
+            }
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The agents to start and the repository, once a run can begin.
+fn ready(agents: &[String], times: usize, repo: &Path, plan: bool) -> anyhow::Result<(Vec<Runner>, PathBuf)> {
+    let repo = repo.canonicalize()?;
+    run::outside(&repo)?;
+    let runners = agents.iter().map(|spec| Runner::parse(spec, plan)).collect::<anyhow::Result<Vec<_>>>()?;
+    for runner in &runners {
+        let program = &runner.command[0];
+        if !program.contains('/') && agents::installed(program).is_none() {
+            bail!("{program} is not installed");
+        }
+    }
+    if runners.len() * times < 2 {
+        bail!("one attempt cannot disagree; add an agent or use -n 2");
+    }
+    Ok((runners, repo))
 }
 
 fn read(candidates: &[Candidate], probes: &[String], prompt: &str) -> Reading {
@@ -145,34 +215,50 @@ fn read(candidates: &[Candidate], probes: &[String], prompt: &str) -> Reading {
     split::read(&attempts, prompt)
 }
 
-fn show(reading: &Reading, look: &Look) -> anyhow::Result<()> {
-    if look.json {
+fn show(reading: &Reading, format: &Format) -> anyhow::Result<()> {
+    if format.json {
         println!("{}", serde_json::to_string_pretty(reading)?);
         return Ok(());
     }
-    if look.brief {
+    if format.brief {
         print!("{}", split::brief(reading));
         return Ok(());
     }
-    println!("{} attempts part on {} questions\n", reading.attempts.len(), reading.split.len());
-    for decision in &reading.split {
+    let (unclear, split): (Vec<&Decision>, Vec<&Decision>) = reading.split.iter().partition(|decision| decision.nature == Nature::Unclear);
+    println!("{} {} part on {} questions\n", reading.attempts.len(), if reading.planned { "plans" } else { "attempts" }, split.len());
+    for decision in split {
         let nature = match decision.nature {
-            Nature::CoinFlip => "coin flip",
-            Nature::Habit => "agent's habit",
-            Nature::Split => "split",
+            Nature::CoinFlip => "  [coin flip]",
+            Nature::Habit => "  [agent's habit]",
+            Nature::Split => "  [split]",
+            Nature::Unclear => "",
         };
-        println!("{}{}  [{nature}]", if decision.observed { "$ " } else { "" }, decision.question);
-        for (answer, names) in &decision.answers {
-            println!("    {:<40} {}", answer.replace('\n', "\n    "), names.join(" "));
-        }
-        println!();
+        row(decision, nature);
+    }
+    if !unclear.is_empty() {
+        println!("Worded differently, so judge for yourself whether they differ\n");
+        unclear.into_iter().for_each(|decision| row(decision, ""));
     }
     if !reading.assumed.is_empty() {
-        println!("Shared by most attempts, and not in your prompt\n");
+        println!("{}, and not in your prompt\n", if reading.planned { "The same from everyone who raised it" } else { "Shared by most attempts" });
         for item in &reading.assumed {
             let answer = item.answer.replace('\n', " / ");
             println!("{}{}: {answer}  ({} of {})", if item.observed { "$ " } else { "" }, item.question, item.attempts, reading.attempts.len());
         }
     }
+    if !reading.raised.is_empty() {
+        println!("{}Named by one attempt only\n", if reading.assumed.is_empty() { "" } else { "\n" });
+        for item in &reading.raised {
+            println!("{}: {}  ({})", item.question, item.answer, item.attempt);
+        }
+    }
     Ok(())
+}
+
+fn row(decision: &Decision, nature: &str) {
+    println!("{}{}{nature}", if decision.observed { "$ " } else { "" }, decision.question);
+    for (answer, names) in &decision.answers {
+        println!("    {:<40} {}", answer.replace('\n', "\n    "), names.join(" "));
+    }
+    println!();
 }

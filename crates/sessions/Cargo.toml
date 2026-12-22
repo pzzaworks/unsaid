@@ -3,7 +3,7 @@ name = "pzzaworks-agent-sessions"
 description = "Reads the session logs of coding agents into one model. Used by trodden, byheart and unsaid"
 repository = "https://github.com/pzzaworks/trodden"
 authors.workspace = true
-version.workspace = true
+version = "0.2.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ rust-version.workspace = true
 anyhow = "1.0.105"
 rayon = "1.12.0"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
-serde_json = "1.0.157"
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 walkdir = "3.1.1"
 
 [dev-dependencies]

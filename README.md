@@ -32,6 +32,7 @@ Real output, shortened, from the [login experiment](#results). The prompt asked 
 - [Installation](#installation)
 - [Quick start](#quick-start)
 - [Commands](#commands)
+- [For coding agents](#for-coding-agents)
 - [Supported agents](#supported-agents)
 - [How it works](#how-it-works)
 - [Results](#results)
@@ -53,6 +54,7 @@ Run it several times and the answers show which questions those were. You decide
 - **Habits.** Each agent is sure of itself, and they differ. You got the taste of whichever one you picked.
 - **Shared guesses.** They all agree, and you never said it. The easiest kind to miss.
 - **Probes.** A command that runs in every result, so behaviour is compared and not only code.
+- **Plans first.** `unsaid plan` asks only for the decisions, so no agent has to write the code.
 - **Works in copies.** Each attempt runs in its own copy of your last commit.
 
 ## Installation
@@ -73,10 +75,11 @@ In a repository with at least one commit:
 
 ```bash
 unsaid agents                     # the agents it can start
+unsaid plan "Add retries to the client" --agents claude,codex
 unsaid ask "Add retries to the client" --agents claude,codex -n 3
 ```
 
-Use `-n 2` or more: with a single attempt each, a habit and a coin flip look the same. Then get the open questions as a list to answer and paste under your prompt:
+With `ask`, use `-n 2` or more: with a single attempt each, a habit and a coin flip look the same. Then get the open questions as a list to answer and paste under your prompt:
 
 ```bash
 unsaid ask "Add retries to the client" --agents claude,codex -n 3 --brief
@@ -90,8 +93,10 @@ unsaid ask "Add retries to the client" --agents claude,codex -n 3 --brief
 | Command | What it does |
 | --- | --- |
 | `unsaid ask <prompt>` | Runs the prompt with every agent and compares the results |
+| `unsaid plan <prompt>` | Asks every agent only for the decisions it would make, without any code |
 | `unsaid compare` | Compares results you already have: folders that started from the same base |
 | `unsaid agents` | Lists the agents it can start |
+| `unsaid init` | Installs a skill that tells coding agents when to use `unsaid plan` |
 
 Options of `ask`:
 
@@ -114,6 +119,31 @@ unsaid ask "Split a bill evenly" --agents claude,opencode -n 3 \
 # compare results you already have
 unsaid compare --base ./before one=./try-1 two=./try-2
 ```
+
+`plan` takes the same options, except `--probe` and `--keep`, and stops an agent after 5 minutes by default. `init` takes `--project`, to write to the current project, and `--remove`.
+
+## For coding agents
+
+`unsaid plan` is made to run before the work starts. Every agent states the decisions your prompt leaves open, and Unsaid lines them up:
+
+```bash
+unsaid plan "Add retries to fetchUser in client.mjs when the request fails" \
+  --agents claude,opencode --brief
+```
+
+A split or a shared answer is claimed only for questions the agents named alike. Answers in different words are listed side by side for you to judge, and a question that one agent alone raised is listed as that. A plan is what an agent says it would do. What it really does is what `ask` reads.
+
+On one small repository, with Claude Code on Haiku and OpenCode on GLM 5.3 Flash one after the other, three plans of this prompt took 17 to 21 seconds, and one `ask` took 50.
+
+Let your agents do this on their own:
+
+```bash
+unsaid init                       # for every project
+unsaid init --project             # for this project only
+unsaid init --remove
+```
+
+It writes one short skill to `.claude/skills/unsaid/SKILL.md`, for Claude Code, and to `.agents/skills/unsaid/SKILL.md`, which Codex, OpenCode, Gemini and Copilot read. The skill tells an agent to run `unsaid plan` when a request leaves something consequential open, and to ask you before it writes code. Unsaid never touches a file it did not write, and an agent inside a run cannot start another one.
 
 ## Supported agents
 
@@ -147,7 +177,7 @@ These are two prompts and a few attempts each: do not read rates into it, or a r
 
 Use Unsaid before a prompt that matters: one you will reuse, hand to somebody else, or run where a silent default is expensive, such as security, money or data.
 
-It costs a full run for every attempt, so it is too much for a small edit. And it shows which decisions were made, not which one is right. That part stays yours.
+`ask` costs a full run for every attempt, so it is too much for a small edit. `plan` costs one short answer per agent. Both show which decisions were made, not which one is right. That part stays yours.
 
 ## Documentation
 

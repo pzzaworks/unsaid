@@ -48,6 +48,17 @@ pub const AGENTS: &[Agent] = &[
     Agent { id: "junie", command: &["junie", PROMPT], proven: true },
 ];
 
+/// Commands that keep an agent from editing while it only plans. The others
+/// run as usual: their copy is disposable. Gemini is one of them on purpose,
+/// since leaving its plan mode without a terminal turns every approval off.
+const PLANNING: &[(&str, &[&str])] = &[
+    ("claude", &["claude", "-p", "--permission-mode", "plan", PROMPT]),
+    ("codex", &["codex", "exec", "--sandbox", "read-only", PROMPT]),
+    ("opencode", &["opencode", "run", "--agent", "plan", PROMPT]),
+    ("cursor", &["cursor-agent", "-p", "--mode", "ask", PROMPT]),
+    ("droid", &["droid", "exec", PROMPT]),
+];
+
 /// The program's full path, when it is installed.
 pub fn installed(program: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
@@ -63,7 +74,8 @@ pub struct Runner {
 }
 
 impl Runner {
-    pub fn parse(spec: &str) -> anyhow::Result<Self> {
+    /// With `plan`, the agent is started read-only where it has such a mode.
+    pub fn parse(spec: &str, plan: bool) -> anyhow::Result<Self> {
         if let Some((name, command)) = spec.split_once('=') {
             let command: Vec<String> = command.split_whitespace().map(str::to_owned).collect();
             anyhow::ensure!(command.iter().any(|word| word == PROMPT), "the command for {name} needs a {PROMPT} word");
@@ -72,7 +84,8 @@ impl Runner {
         let (id, model) = spec.split_once(':').map_or((spec, None), |(id, model)| (id, Some(model)));
         let known = AGENTS.iter().find(|agent| agent.id == id);
         let Some(agent) = known else { anyhow::bail!("unknown agent {id}; see `unsaid agents`, or give name=command with {PROMPT}") };
-        let mut command: Vec<String> = agent.command.iter().map(|word| (*word).to_owned()).collect();
+        let planning = PLANNING.iter().find(|(id, _)| plan && *id == agent.id).map(|(_, command)| *command);
+        let mut command: Vec<String> = planning.unwrap_or(agent.command).iter().map(|word| (*word).to_owned()).collect();
         if let Some(model) = model {
             // Subcommands come first and every agent here takes --model before the prompt.
             let at = command.iter().rposition(|word| word == PROMPT).unwrap_or(command.len());
@@ -93,21 +106,26 @@ mod tests {
 
     #[test]
     fn models_go_before_the_prompt_and_its_flag() {
-        let words = |spec: &str| Runner::parse(spec).unwrap().command.join(" ");
+        let words = |spec: &str| Runner::parse(spec, false).unwrap().command.join(" ");
         assert_eq!(words("claude:haiku"), "claude -p --permission-mode acceptEdits --model haiku {prompt}");
         assert_eq!(words("opencode:a/b"), "opencode run --auto --model a/b {prompt}");
         assert_eq!(words("gemini:x"), "gemini --approval-mode auto_edit --model x -p {prompt}");
+        let planning = |spec: &str| Runner::parse(spec, true).unwrap().command.join(" ");
+        assert_eq!(planning("claude:haiku"), "claude -p --permission-mode plan --model haiku {prompt}");
+        assert_eq!(planning("opencode:a/b"), "opencode run --agent plan --model a/b {prompt}");
+        assert_eq!(planning("gemini"), Runner::parse("gemini", false).unwrap().command.join(" "));
     }
 
     #[test]
     fn own_commands_need_a_prompt() {
-        assert_eq!(Runner::parse("mine=./run.sh {prompt}").unwrap().args("a b"), ["a b"]);
-        assert!(Runner::parse("mine=./run.sh").is_err());
-        assert!(Runner::parse("nobody").is_err());
+        assert_eq!(Runner::parse("mine=./run.sh {prompt}", false).unwrap().args("a b"), ["a b"]);
+        assert!(Runner::parse("mine=./run.sh", false).is_err());
+        assert!(Runner::parse("nobody", false).is_err());
     }
 
     #[test]
     fn every_agent_takes_a_prompt() {
         assert!(AGENTS.iter().all(|agent| agent.command.contains(&PROMPT)));
+        assert!(PLANNING.iter().all(|(id, command)| command.contains(&PROMPT) && AGENTS.iter().any(|agent| agent.id == *id)));
     }
 }

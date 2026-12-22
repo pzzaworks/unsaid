@@ -585,7 +585,15 @@ pub fn cline(file: &Path) -> anyhow::Result<Session> {
 pub fn captured(file: &Path) -> anyhow::Result<Session> {
     let mut log = Log::new();
     let mut agent = String::from("unknown");
+    let mut last: Option<Value> = None;
     for record in records(file)? {
+        // Two tools may each have recorded the same event.
+        let mut bare = record.clone();
+        bare.as_object_mut().map(|bare| bare.remove("at"));
+        if last.as_ref() == Some(&bare) {
+            continue;
+        }
+        last = Some(bare);
         if let Some(name) = str_of(&record, &["agent"]) {
             agent = name.to_owned();
         }

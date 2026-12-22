@@ -38,7 +38,7 @@ pub fn actions(name: &str, input: &Value) -> Vec<Action> {
     // Drop the server or group a tool belongs to: `mcp__fs__read`, `file_system.read`.
     let name = name.rsplit("__").next().unwrap_or(name);
     let name = name.rsplit('.').next().unwrap_or(name).to_lowercase().replace(['_', '-'], "");
-    let patch = input.as_str().or_else(|| text(input, &["patch", "patchText", "input", "diff"]));
+    let patch = input.as_str().or_else(|| text(input, &["patch", "patchText", "input", "diff", "command"]));
     if name.contains("patch") {
         return patch.map(patch_writes).unwrap_or_default();
     }
