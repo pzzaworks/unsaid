@@ -147,12 +147,17 @@ fn main() -> anyhow::Result<ExitCode> {
             let asked = plan::instruction(&prompt);
             eprintln!("{} plans", runners.len() * times);
             let plan = Plan { repo: &repo, prompt: &asked, runners: &runners, times, jobs, limit: Duration::from_secs(limit * 60), work: &work, apart: true };
-            let mut answers = Vec::new();
-            for candidate in run::run(&plan)? {
-                match plan::choices(&candidate.answer()?) {
-                    Some(choices) => answers.push(plan::Answer { name: candidate.name, agent: candidate.agent, choices }),
-                    None => eprintln!("  {} left out: no list of decisions in its answer", candidate.name),
-                }
+            let mut answers = stated(&plan)?;
+            // An agent that is installed but not signed in should not cost the
+            // other one its plan, so whoever answered is asked once more.
+            if let [only] = &answers[..]
+                && let Some(runner) = runners.iter().find(|runner| runner.name == only.agent)
+            {
+                eprintln!("only {} answered, asking it again", only.agent);
+                let work = work.join("again");
+                std::fs::create_dir(&work)?;
+                let more = stated(&Plan { runners: std::slice::from_ref(runner), times: 1, work: &work, ..plan })?;
+                answers.extend(more.into_iter().map(|answer| plan::Answer { name: format!("{} again", answer.agent), ..answer }));
             }
             if answers.len() < 2 {
                 bail!("fewer than two agents stated their decisions, so there is nothing to compare");
@@ -179,6 +184,18 @@ fn main() -> anyhow::Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Runs a plan and reads the decisions each attempt stated.
+fn stated(plan: &Plan) -> anyhow::Result<Vec<plan::Answer>> {
+    let mut answers = Vec::new();
+    for candidate in run::run(plan)? {
+        match plan::choices(&candidate.answer()?) {
+            Some(choices) => answers.push(plan::Answer { name: candidate.name, agent: candidate.agent, choices }),
+            None => eprintln!("  {} left out: no list of decisions in its answer", candidate.name),
+        }
+    }
+    Ok(answers)
 }
 
 /// The agents to start and the repository, once a run can begin.

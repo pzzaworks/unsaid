@@ -1,13 +1,13 @@
 ---
 name: unsaid
-description: Finds the decisions a request leaves open by asking several coding agents what they would choose, before any code is written. Use when a feature or change leaves consequential behaviour unstated, such as limits, timeouts, failure handling, security, money or data. Skip for small edits and fully specified tasks.
+description: Use BEFORE writing code whenever a request adds or changes behaviour and leaves a value or rule open that you would otherwise pick yourself, such as how many retries, which timeout, what happens on failure, who may do it, or how money and data are handled. Shows which of those choices other coding agents would make differently, so you can ask the user first. Skip for small edits and fully specified tasks.
 ---
 
 # Unsaid
 
 Before you write code for a request that leaves consequential behaviour open:
 
-1. Run `unsaid agents` and pick two that say `installed`. With only one, use it with `-n 2`.
+1. Run `unsaid agents` and pick two that say `installed`. With only one, use it with `-n 2`. An agent that is not signed in is left out, and the other is asked twice.
 2. Run this in the repository, with the user's request in their own words. It can take a minute or more, and it leaves the repository as it is:
 
    ```bash

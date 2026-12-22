@@ -80,6 +80,12 @@ fn plans_are_read_from_what_agents_print() {
     assert_eq!((&reading["split"][0]["question"], &reading["split"][0]["nature"]), (&"max attempts".into(), &"split".into()));
     assert!(run(&["--brief"]).contains("- max attempts: "));
     assert!(run(&[]).starts_with("2 plans part on 1 questions"));
+
+    // One agent that cannot answer does not cost the other its plan.
+    let agents = [agent("three", 3), "silent=false {prompt}".into()].join(",");
+    let output = unsaid(&["plan", "Limit the tries", "--brief", "--agents", &agents]).arg("--repo").arg(repo.path()).output().unwrap();
+    assert!(output.status.success() && String::from_utf8_lossy(&output.stderr).contains("only three answered, asking it again"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("- max attempts: 3"));
 }
 
 #[test]
