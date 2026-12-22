@@ -496,7 +496,7 @@ pub fn grok(file: &Path) -> anyhow::Result<Session> {
                 }
             }
             Some("tool_result") => {
-                let failed = text.starts_with("Error:");
+                let failed = text.starts_with("Error:") || text.starts_with("User cancelled the execution");
                 log.answer(record["tool_call_id"].as_str(), text, failed);
             }
             _ => {}
