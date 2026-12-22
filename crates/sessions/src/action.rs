@@ -31,6 +31,10 @@ pub fn actions(name: &str, input: &Value) -> Vec<Action> {
         }
         _ => input,
     };
+    // Qwen Code calls the tools it loads later through another one.
+    if name == "tool_call" {
+        return input["name"].as_str().filter(|inner| *inner != name).map(|inner| actions(inner, &input["arguments"])).unwrap_or_default();
+    }
     // Drop the server or group a tool belongs to: `mcp__fs__read`, `file_system.read`.
     let name = name.rsplit("__").next().unwrap_or(name);
     let name = name.rsplit('.').next().unwrap_or(name).to_lowercase().replace(['_', '-'], "");
@@ -175,6 +179,13 @@ fn patch_writes(patch: &str) -> Vec<Action> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_call_inside_a_call() {
+        let input = serde_json::json!({"name": "read_file", "arguments": {"file_path": "/r/a"}});
+        assert_eq!(actions("tool_call", &input), [Action::Read { path: "/r/a".into() }]);
+        assert!(actions("tool_call", &serde_json::json!({"file_path": "/r/a"})).is_empty());
+    }
 
     #[test]
     fn same_edit_from_three_agents() {
