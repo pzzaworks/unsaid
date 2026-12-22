@@ -1,0 +1,1 @@
+Write split.mjs, a small command line tool with no dependencies that splits a restaurant bill evenly. `node split.mjs <total> <people>` prints what each person pays, one amount per line.

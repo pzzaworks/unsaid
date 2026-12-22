@@ -1,0 +1,29 @@
+//! Reads the conversations coding agents leave on disk into one event model.
+//!
+//! Every agent stores its transcripts differently. This crate turns them into
+//! a [`Session`]: an ordered list of what the user said, what the agent said,
+//! which tools it called and what those tools answered. Agents without a
+//! readable local log can be captured through their hooks (see [`hook`]).
+
+pub mod action;
+pub mod discover;
+pub mod hook;
+pub mod model;
+pub mod parse;
+pub mod shell;
+
+pub use action::{Action, actions};
+pub use discover::{Source, discover, load, map_sessions};
+pub use model::{Event, EventKind, Session};
+
+/// Ends quietly when the reader of our output has left, as in `| head`.
+pub fn allow_closed_pipe() {
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let message = info.payload().downcast_ref::<String>().map_or("", String::as_str);
+        if message.starts_with("failed printing to stdout") && message.contains("Broken pipe") {
+            std::process::exit(0);
+        }
+        report(info);
+    }));
+}

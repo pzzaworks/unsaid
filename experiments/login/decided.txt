@@ -1,0 +1,6 @@
+Add a login lockout to server.mjs so nobody can guess a password by trying many times. Keep everything in that file and add no dependencies.
+
+- Lock an account after 3 wrong passwords, for 10 minutes. The right password is refused too while it is locked.
+- Refuse an address after 20 wrong passwords in 10 minutes, whichever accounts they were for.
+- Answer 429 with a Retry-After header in both cases.
+- Treat accounts that do not exist the same way.
