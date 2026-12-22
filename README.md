@@ -5,6 +5,8 @@
 <h3 align="center">Find the decisions your prompt left open.</h3>
 
 <p align="center">
+  <a href="https://crates.io/crates/unsaid"><img src="https://img.shields.io/crates/v/unsaid.svg" alt="Crates.io" /></a>
+  <a href="https://crates.io/crates/unsaid"><img src="https://img.shields.io/crates/d/unsaid.svg" alt="Crates.io downloads" /></a>
   <a href="https://unsaid.pzza.works"><img src="https://img.shields.io/badge/site-unsaid.pzza.works-1e1e1e" alt="Website" /></a>
   <a href="https://unsaid.pzza.works/guide"><img src="https://img.shields.io/badge/docs-guide-1e1e1e" alt="Guide" /></a>
   <img src="https://img.shields.io/badge/rust-1.90%2B-b7410e?logo=rust&logoColor=white" alt="Rust 1.90 or newer" />
@@ -62,6 +64,8 @@ cargo install unsaid
 ```
 
 Unsaid starts the agents you have installed and signed in to. It has no account or server of its own.
+
+The crate is on [crates.io](https://crates.io/crates/unsaid).
 
 ## Quick start
 
