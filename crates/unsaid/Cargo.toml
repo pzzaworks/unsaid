@@ -1,12 +1,20 @@
 [package]
 name = "unsaid"
+description = "Gives one prompt to several coding agents and finds the decisions it left open"
+repository = "https://github.com/pzzaworks/unsaid"
+homepage = "https://unsaid.pzza.works"
+documentation = "https://unsaid.pzza.works/guide"
+readme = "../../README.md"
+keywords = ["ai-agents", "coding-agent", "claude-code", "codex", "prompt"]
+categories = ["development-tools", "command-line-utilities"]
+authors.workspace = true
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-agent-sessions = { version = "0.1.0", path = "../sessions" }
+agent-sessions = { package = "pzzaworks-agent-sessions", version = "0.1.0", path = "../sessions" }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 ignore = "0.4.35"

@@ -3,18 +3,6 @@
 version = 4
 
 [[package]]
-name = "agent-sessions"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "rayon",
- "rusqlite",
- "serde_json",
- "tempfile",
- "walkdir 3.1.1",
-]
-
-[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -368,6 +356,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pzzaworks-agent-sessions"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rayon",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "walkdir 3.1.1",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -610,10 +610,10 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 name = "unsaid"
 version = "0.1.0"
 dependencies = [
- "agent-sessions",
  "anyhow",
  "clap",
  "ignore",
+ "pzzaworks-agent-sessions",
  "regex",
  "serde",
  "serde_json",

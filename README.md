@@ -58,9 +58,7 @@ Run it several times and the answers show which questions those were. You decide
 You need Rust 1.90 or newer:
 
 ```bash
-git clone https://github.com/pzzaworks/unsaid.git
-cd unsaid
-cargo install --path crates/unsaid
+cargo install unsaid
 ```
 
 Unsaid starts the agents you have installed and signed in to. It has no account or server of its own.
@@ -155,6 +153,9 @@ It costs a full run for every attempt, so it is too much for a small edit. And i
 ## Development
 
 ```bash
+git clone https://github.com/pzzaworks/unsaid.git
+cd unsaid
+
 cargo build
 cargo test
 cargo clippy --all-targets
