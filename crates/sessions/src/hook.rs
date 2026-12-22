@@ -8,9 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, bail};
 use serde_json::{Value, json};
 
-use crate::parse::iso;
-
-use crate::parse::text_of;
+use crate::action::{Action, actions};
+use crate::parse::{iso, text_of};
 
 /// Where captured sessions live.
 pub fn root() -> PathBuf {
@@ -47,7 +46,19 @@ pub fn record(agent: &str, payload: &Value) -> Option<Value> {
     if let Some(name) = first(call, &["tool_name", "toolName", "tool", "name"]).as_str() {
         // The call alone says nothing about what it found; wait for its answer.
         if event.starts_with("pre") || event.starts_with("before") {
-            return None;
+            // Junie never reports a call that failed, so a file it is about to
+            // open that is not there has to be noticed now.
+            let root = Path::new(cwd.filter(|_| agent == "junie")?);
+            let input = first(call, &["tool_input"]);
+            let missing = |action| matches!(action, Action::Read { path } if !root.join(&path).exists());
+            if !actions(name, input).into_iter().any(missing) {
+                return None;
+            }
+            let mut record = base("tool", "File not found".into());
+            record["name"] = json!(name);
+            record["input"] = input.clone();
+            record["error"] = json!(true);
+            return Some(record);
         }
         let output = first(call, &["tool_output_text", "tool_response", "tool_output", "toolResult", "tool_result", "output"]);
         let text = match output.get("textResultForLlm").and_then(Value::as_str) {
@@ -153,6 +164,23 @@ mod tests {
         let record = record("copilot", &payload).unwrap();
         assert_eq!(record["text"], "nope");
         assert_eq!(record["error"], true);
+    }
+
+    #[test]
+    fn notices_a_missing_file_before_junie_opens_it() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("here.ts"), "x").unwrap();
+        let about_to = |agent: &str, tool: &str, path: PathBuf| {
+            record(agent, &json!({"hook_event_name": "PreToolUse", "session_id": "1", "cwd": "/home/.junie", "project_path": dir.path(),
+                "tool_name": tool, "tool_input": {"file_path": path, "content": "x"}}))
+        };
+        for path in [dir.path().join("gone.ts"), "gone.ts".into()] {
+            let kept = about_to("junie", "Read", path).unwrap();
+            assert_eq!((&kept["text"], &kept["error"]), (&json!("File not found"), &json!(true)));
+        }
+        assert!(about_to("junie", "Read", "here.ts".into()).is_none());
+        assert!(about_to("junie", "Write", "gone.ts".into()).is_none());
+        assert!(about_to("other", "Read", "gone.ts".into()).is_none());
     }
 
     #[test]
