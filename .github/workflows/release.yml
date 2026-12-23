@@ -34,38 +34,34 @@ jobs:
     strategy:
       matrix:
         include:
-          # One Intel machine builds for both kinds of Mac, as the ARM ones are often all taken.
-          - { targets: aarch64-apple-darwin x86_64-apple-darwin, os: macos-15-intel }
-          - { targets: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
-          - { targets: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
+          # Builds for ARM Macs only, on an Intel machine, as the ARM ones are often all taken.
+          - { target: aarch64-apple-darwin, os: macos-15-intel }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
     runs-on: ${{ matrix.os }}
     env:
-      TARGETS: ${{ matrix.targets }}
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.TAG }}
-      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add $TARGETS
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add "$TARGET"
       - run: cargo test --workspace --locked
       - name: Build and upload
         run: |
-          for target in $TARGETS; do
-            cargo build --release --locked -p unsaid --target "$target"
-            gzip -9 -n -c "target/$target/release/unsaid" > "unsaid-$target.gz"
-            gh release upload "$TAG" "unsaid-$target.gz" --clobber
-          done
+          cargo build --release --locked -p unsaid --target "$TARGET"
+          gzip -9 -n -c "target/$TARGET/release/unsaid" > "unsaid-$TARGET.gz"
+          gh release upload "$TAG" "unsaid-$TARGET.gz" --clobber
 
   publish:
     needs: build
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.TAG }}
       - name: Pack the npm package with the checksums of these builds
         run: |
           mkdir files && gh release download "$TAG" --dir files --pattern '*.gz'
-          test "$(ls files | wc -l)" -eq 4
+          test "$(ls files | wc -l)" -eq 3
           (cd files && sha256sum *.gz) | tee SHA256SUMS
           sums=$(jq -Rn '[inputs | split("  ") | { (.[1]): .[0] }] | add' SHA256SUMS)
           jq --arg version "${TAG#v}" --argjson sums "$sums" '.version = $version | .checksums = $sums' npm/package.json > package.json

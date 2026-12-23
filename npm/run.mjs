@@ -12,7 +12,6 @@ const { version, checksums } = JSON.parse(readFileSync(new URL("./package.json",
 const TOOL = "unsaid";
 const TARGETS = {
   "darwin-arm64": "aarch64-apple-darwin",
-  "darwin-x64": "x86_64-apple-darwin",
   "linux-arm64": "aarch64-unknown-linux-gnu",
   "linux-x64": "x86_64-unknown-linux-gnu",
 };
