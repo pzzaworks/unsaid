@@ -13,7 +13,21 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT" /></a>
 </p>
 
-Unsaid is a Rust command line tool that gives one prompt to several coding agents and reads where they differ, and what they all assumed without being asked. It starts Claude Code, Codex, OpenCode and 25 more agents, or any command that takes a prompt.
+Unsaid is a Rust command line tool that shows what a coding agent decided for you. It reads the session you just had and lists the limits, packages and hidden errors you never asked for. Or it gives one prompt to several agents and shows where they differ.
+
+```text
+$ unsaid review
+
+Decided, and mentioned
+  max retries = 3                              client.mjs:1
+  base delay ms = 250                          client.mjs:2
+
+No test was written
+```
+
+Real output, shortened. The prompt was "Add retries to getUser in client.mjs for when the request fails", and "reply only: Done". The [stop hook](#for-coding-agents) had the agent name both values anyway.
+
+Across several agents, the same question looks like this:
 
 ```text
 Shared by most attempts, and not in your prompt
@@ -44,12 +58,15 @@ Real output, shortened, from the [login experiment](#results). The prompt asked 
 
 ## Why Unsaid
 
-Run a prompt once and you get one answer, with every open question already settled for you. The agent rarely mentions that it settled them.
+Run a prompt once and you get one answer, with every open question already settled for you. The agent rarely mentions that it settled them. `unsaid review` tells you which ones they were, from the session itself, at no extra cost.
 
-Run it several times and the answers show which questions those were. You decide them, add them to the prompt, and the next run is yours.
+Run the prompt several times and the answers show which questions those were. You decide them, add them to the prompt, and the next run is yours.
 
 ## Features
 
+- **After the work.** `unsaid review` reads a finished session and separates what you said, what the project already had and what the agent decided alone: limits, times, sizes, new packages, hidden errors and written assumptions. Subagents included.
+- **Without asking.** A stop hook has Claude Code and Codex name those values before they finish.
+- **Decide once.** `unsaid settle` keeps your answer in the repository, and later code that differs is reported.
 - **Coin flips.** One agent, asked twice, answers twice. Your next run may land on the other side.
 - **Habits.** Each agent is sure of itself, and they differ. You got the taste of whichever one you picked.
 - **Shared guesses.** They all agree, and you never said it. The easiest kind to miss.
@@ -74,6 +91,8 @@ The crate is on [crates.io](https://crates.io/crates/unsaid).
 In a repository with at least one commit:
 
 ```bash
+unsaid review                     # what the last session decided for you
+unsaid settle "max retries = 5"   # keep your own answer
 unsaid agents                     # the agents it can start
 unsaid plan "Add retries to the client" --agents claude,codex
 unsaid ask "Add retries to the client" --agents claude,codex -n 3
@@ -92,11 +111,24 @@ unsaid ask "Add retries to the client" --agents claude,codex -n 3 --brief
 
 | Command | What it does |
 | --- | --- |
+| `unsaid review` | Reads a session that already ran and lists what the agent decided and you never said |
+| `unsaid settle <decision>...` | Keeps decisions in `.unsaid`, such as `"max retries = 5"` |
 | `unsaid ask <prompt>` | Runs the prompt with every agent and compares the results |
 | `unsaid plan <prompt>` | Asks every agent only for the decisions it would make, without any code |
 | `unsaid compare` | Compares results you already have: folders that started from the same base |
 | `unsaid agents` | Lists the agents it can start |
-| `unsaid init` | Installs a skill that tells coding agents when to use `unsaid plan` |
+| `unsaid init` | Sets it up for your coding agents: a skill for before the work, a stop hook for after it |
+
+Options of `review`:
+
+| Option | Description |
+| --- | --- |
+| `--session` | A session id, or its start. The newest session that wrote code by default |
+| `--all` | Show every value, not only limits, times, sizes and money |
+| `--check` | Exit with 1 when the code differs from a decision in `.unsaid` |
+| `--json` | Print JSON |
+
+`settle` also takes `"package zod = no"` for a package you do not want, and `"on error = throw"` for a project where no error may be hidden. Commit `.unsaid`, and everyone's sessions are held to it.
 
 Options of `ask`:
 
@@ -135,15 +167,17 @@ A split or a shared answer is claimed only for questions the agents named alike.
 
 On one small repository, with Claude Code on Haiku and OpenCode on GLM 5.3 Flash one after the other, three plans of this prompt took 17 to 21 seconds, and one `ask` took 50.
 
-Let your agents do this on their own:
+After the work, a stop hook reads what the agent wrote. If it picked a limit, a time or a package that neither you nor the project gave, and did not tell you, it is sent back once to say so. It also hears when the code differs from what you settled.
+
+Let your agents do both on their own:
 
 ```bash
 unsaid init                       # for every project
-unsaid init --project             # for this project only
+unsaid init --project             # the skill only, for this project
 unsaid init --remove
 ```
 
-It writes one short skill to `.claude/skills/unsaid/SKILL.md`, for Claude Code, and to `.agents/skills/unsaid/SKILL.md`, which Codex, OpenCode, Gemini and Copilot read. The skill tells an agent to run `unsaid plan` when a request leaves something consequential open, and to ask you before it writes code. Unsaid never touches a file it did not write, and an agent inside a run cannot start another one.
+The stop hook goes to Claude Code and Codex, if they are installed. The skill is one short file, written to `.claude/skills/unsaid/SKILL.md`, for Claude Code, and to `.agents/skills/unsaid/SKILL.md`, which Codex, OpenCode, Gemini and Copilot read. The skill tells an agent to run `unsaid plan` when a request leaves something consequential open, and to ask you before it writes code. Unsaid never touches a file it did not write, and an agent inside a run cannot start another one.
 
 ## Supported agents
 
@@ -157,6 +191,8 @@ Tested end to end with twenty of them, Claude Code, Codex and OpenCode included;
 2. **Run.** Every agent gets the same prompt, as often as you ask with `-n`.
 3. **Read the decisions.** New files and packages, numbers, status codes, what happens on bad input, tests, and what your probes print.
 4. **Line them up.** One question at a time: where the attempts part, and what they share that your prompt does not say.
+
+`review` runs nothing. It walks through the session's log and asks of every decision in the code where it came from: your messages and instruction files, something the agent read in the project, or neither. Only what is still in the code is shown.
 
 ## Results
 
@@ -177,7 +213,7 @@ These are two prompts and a few attempts each: do not read rates into it, or a r
 
 Use Unsaid before a prompt that matters: one you will reuse, hand to somebody else, or run where a silent default is expensive, such as security, money or data.
 
-`ask` costs a full run for every attempt, so it is too much for a small edit. `plan` costs one short answer per agent. Both show which decisions were made, not which one is right. That part stays yours.
+`ask` costs a full run for every attempt, so it is too much for a small edit. `plan` costs one short answer per agent. `review` costs nothing, so it fits every session. All of them show which decisions were made, not which one is right. That part stays yours.
 
 ## Documentation
 

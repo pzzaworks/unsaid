@@ -4,22 +4,27 @@ mod agents;
 mod facts;
 mod init;
 mod plan;
+mod review;
 mod run;
 mod split;
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use agent_sessions::setup::{self, Moment};
+use agent_sessions::{Event, EventKind, Session, hook, parse};
 use anyhow::{Context, bail};
 use clap::{Args, Parser, Subcommand};
 
 use agents::{AGENTS, Runner};
+use review::{Choice, Kind, Review};
 use run::{Candidate, Plan};
 use split::{Attempt, Decision, Nature, Reading};
 
 #[derive(Parser)]
-#[command(version, about = "Gives one prompt to several coding agents and reads where they disagree")]
+#[command(version, about = "Shows what coding agents decided for you")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -86,6 +91,32 @@ enum Command {
         #[command(flatten)]
         format: Format,
     },
+    /// Read a session that already ran: what the agent decided and you never said.
+    Review {
+        /// A session id, or its start. The newest session that wrote code by default.
+        #[arg(long)]
+        session: Option<String>,
+        /// Show every value, not only limits, times, sizes and money.
+        #[arg(long)]
+        all: bool,
+        /// Exit with 1 when the code differs from a decision in `.unsaid`.
+        #[arg(long)]
+        check: bool,
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// A stop hook: has the agent tell you what it decided before it finishes.
+    Gate,
+    /// Keep decisions in `.unsaid`, so that `review` stays silent until the code differs.
+    Settle {
+        /// For example `"max attempts = 5"`.
+        #[arg(required = true)]
+        decisions: Vec<String>,
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+    },
     /// Read results you already have: folders that started from the same base.
     Compare {
         #[arg(long)]
@@ -101,12 +132,12 @@ enum Command {
     },
     /// List the agents this tool can start.
     Agents,
-    /// Install the skill that tells coding agents when to use `unsaid plan`.
+    /// Set unsaid up for your coding agents: a skill for before the work, a stop hook for after it.
     Init {
-        /// Write to this project's folders rather than to your home folder.
+        /// Only the skill, in this project's folders rather than your home folder.
         #[arg(long)]
         project: bool,
-        /// Delete the skill again.
+        /// Take it out again.
         #[arg(long)]
         remove: bool,
     },
@@ -174,8 +205,37 @@ fn main() -> anyhow::Result<ExitCode> {
             let candidates = results.iter().map(candidate).collect::<anyhow::Result<Vec<_>>>()?;
             show(&read(&candidates, &look.probes, &prompt), &look.format)?;
         }
+        Command::Review { session, all, check, repo, json } => {
+            let review = newest(&repo.canonicalize()?, session.as_deref())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&review)?);
+            } else {
+                report(&review, all);
+            }
+            if check && review.choices.iter().any(|choice| choice.settled.is_some()) {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        Command::Gate => {
+            let mut payload = String::new();
+            std::io::stdin().read_to_string(&mut payload)?;
+            // The agent's work ends well whatever happens here.
+            match gate(&payload) {
+                Ok(Some(answer)) => println!("{answer}"),
+                Ok(None) => {}
+                Err(error) => eprintln!("unsaid: {error:#}"),
+            }
+        }
+        Command::Settle { decisions, repo } => {
+            let read = |line: &String| review::entry(line).with_context(|| format!("write `{line}` as `name = value`"));
+            let entries = decisions.iter().map(read).collect::<anyhow::Result<Vec<_>>>()?;
+            println!("kept in {}", review::settle(&hook::project(&repo.canonicalize()?), entries)?.display());
+        }
         Command::Init { project, remove } => {
             let root = init::root(project)?;
+            if !project {
+                hooks(remove)?;
+            }
             if remove {
                 init::remove(&root)?;
             } else if !init::install(&root)? {
@@ -184,6 +244,104 @@ fn main() -> anyhow::Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The review of one session: the newest that wrote code here, or the one asked for.
+fn newest(repo: &Path, id: Option<&str>) -> anyhow::Result<Review> {
+    let (given, settled) = (review::instructions(repo), review::settled(&hook::project(repo))?);
+    let logs: Vec<PathBuf> = agent_sessions::discover(repo).into_iter().map(|source| source.file).collect();
+    let (found, _) = agent_sessions::map_sessions(repo, |session| {
+        // A subagent hears from another agent, so its log is read with the conversation it worked for.
+        if session.sidechain || !id.is_none_or(|id| session.id.starts_with(id)) {
+            return None;
+        }
+        let log = logs.iter().find(|log| log.file_stem().is_some_and(|stem| stem == session.id.as_str()));
+        review::review(session, &log.map(|log| helpers(log)).unwrap_or_default(), repo, &given, &settled)
+    });
+    found.into_iter().max_by(|a, b| a.at.cmp(&b.at)).with_context(|| format!("no readable session left a decision in the code of {}", repo.display()))
+}
+
+/// The subagents that worked for the conversation in `log`. Claude Code keeps their logs in a folder beside it.
+fn helpers(log: &Path) -> Vec<Session> {
+    let files = std::fs::read_dir(log.with_extension("").join("subagents")).into_iter().flatten().filter_map(Result::ok).map(|entry| entry.path());
+    files.filter(|file| file.extension().is_some_and(|extension| extension == "jsonl")).filter_map(|file| parse::claude(&file).ok()).collect()
+}
+
+/// Agents whose transcript a stop hook can read.
+const GATED: [&str; 2] = ["claude", "codex"];
+
+/// Adds the stop hook to the agents on this machine, or takes it out.
+fn hooks(remove: bool) -> anyhow::Result<()> {
+    let here = |id: &&str| remove || setup::host_of(id).is_some_and(setup::Host::installed);
+    let agents: Vec<String> = GATED.iter().filter(|id| here(id)).map(|id| (*id).to_owned()).collect();
+    if agents.is_empty() {
+        return Ok(());
+    }
+    setup::init("unsaid", &agents, remove, |_| vec![(Moment::Stop, "gate".into())])
+}
+
+/// Reads a stop hook's payload. The answer sends the agent back once, to say
+/// which choices it made. One it has named is not asked for again.
+fn gate(payload: &str) -> anyhow::Result<Option<String>> {
+    const MOST: usize = 8;
+    let payload: serde_json::Value = serde_json::from_str(payload).context("the hook payload is not JSON")?;
+    if payload["stop_hook_active"] == true || std::env::var_os("UNSAID_RUN").is_some() {
+        return Ok(None);
+    }
+    let Some(file) = payload["transcript_path"].as_str().map(PathBuf::from) else { return Ok(None) };
+    let codex = file.file_name().is_some_and(|name| name.to_string_lossy().starts_with("rollout-"));
+    let mut session = if codex { parse::codex(&file)? } else { parse::claude(&file)? };
+    // The last message may not have reached the transcript yet.
+    if let Some(last) = payload["last_assistant_message"].as_str() {
+        session.events.push(Event { cwd: None, at: None, kind: EventKind::Agent(last.to_owned()) });
+    }
+    let repo = hook::project(session.cwd.as_deref().unwrap_or(Path::new(".")));
+    let Some(review) = review::review(&session, &helpers(&file), &repo, &review::instructions(&repo), &review::settled(&repo)?) else { return Ok(None) };
+    // Agents hide errors often, so naming each would be noise. Those are for `review`.
+    let telling = |choice: &Choice| matches!(choice.kind, Kind::Value | Kind::Package) && choice.rule && !choice.mentioned;
+    let open: Vec<&Choice> = review.choices.iter().filter(|choice| choice.settled.is_some() || telling(choice)).collect();
+    if open.is_empty() {
+        return Ok(None);
+    }
+    let lines: Vec<String> = open
+        .iter()
+        .take(MOST)
+        .map(|choice| {
+            let earlier = choice.settled.as_ref().map(|answer| format!(", but the user decided {answer}")).unwrap_or_default();
+            format!("- {choice} in {}:{}{earlier}", choice.file, choice.line)
+        })
+        .collect();
+    let reason = format!(
+        "You made these choices and the user has not heard about them. Name each one in one short closing message, so the user can change it. Correct only those the user decided otherwise; leave the rest of the code as it is.\n{}",
+        lines.join("\n")
+    );
+    Ok(Some(serde_json::json!({ "decision": "block", "reason": reason }).to_string()))
+}
+
+fn report(review: &Review, all: bool) {
+    let (shown, hidden): (Vec<&Choice>, Vec<&Choice>) = review.choices.iter().partition(|choice| all || choice.rule || choice.settled.is_some());
+    println!("{} {}: {} from you, {} from the project, {} decided by the agent\n", review.agent, review.session.get(..8).unwrap_or(&review.session), review.told, review.read, review.choices.len());
+    let part = |title: &str, wanted: &dyn Fn(&Choice) -> bool| {
+        let rows: Vec<&&Choice> = shown.iter().filter(|choice| wanted(choice)).collect();
+        if rows.is_empty() {
+            return;
+        }
+        println!("{title}");
+        for choice in rows {
+            let earlier = choice.settled.as_ref().map(|answer| format!("  you decided {answer}")).unwrap_or_default();
+            println!("  {:<44} {}:{}{earlier}", choice.to_string(), choice.file, choice.line);
+        }
+        println!();
+    };
+    part("Not what you decided", &|choice| choice.settled.is_some());
+    part("Decided, and never mentioned to you", &|choice| choice.settled.is_none() && !choice.mentioned);
+    part("Decided, and mentioned", &|choice| choice.settled.is_none() && choice.mentioned);
+    if !review.tested {
+        println!("No test was written");
+    }
+    if !hidden.is_empty() {
+        println!("{} smaller left out, see all with --all", hidden.len());
+    }
 }
 
 /// Runs a plan and reads the decisions each attempt stated.

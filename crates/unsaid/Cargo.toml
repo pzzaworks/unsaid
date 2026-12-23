@@ -1,7 +1,7 @@
 [package]
 name = "unsaid"
 version = "0.2.0"
-description = "Gives one prompt to several coding agents and finds the decisions it left open"
+description = "Shows what a coding agent decided for you: limits, packages and hidden errors you never asked for"
 repository = "https://github.com/pzzaworks/unsaid"
 homepage = "https://unsaid.pzza.works"
 documentation = "https://unsaid.pzza.works/guide"

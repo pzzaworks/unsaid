@@ -107,15 +107,54 @@ fn an_attempt_cannot_start_another_run() {
 #[test]
 fn init_writes_to_home_or_to_the_project() {
     let (repo, home) = setup();
+    // Only Claude Code is on this machine.
+    let bin = tempfile::tempdir().unwrap();
+    std::fs::write(bin.path().join("claude"), "").unwrap();
+    let hooked = || std::fs::read_to_string(home.path().join(".claude/settings.json")).is_ok_and(|text| text.contains("gate"));
     let run = |args: &[&str]| {
-        let output = unsaid(args).env("HOME", home.path()).current_dir(repo.path()).output().unwrap();
+        let output = unsaid(args).env("HOME", home.path()).env_remove("CLAUDE_CONFIG_DIR").env_remove("CODEX_HOME").env("PATH", bin.path()).current_dir(repo.path()).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         String::from_utf8(output.stdout).unwrap()
     };
     let skills = |root: &Path| [".claude", ".agents"].iter().filter(|dir| root.join(dir).join("skills/unsaid/SKILL.md").exists()).count();
     assert_eq!(run(&["init"]).matches("wrote").count(), 2);
     assert_eq!((skills(home.path()), skills(repo.path())), (2, 0));
+    assert!(hooked() && !home.path().join(".codex").exists());
     run(&["init", "--project"]);
     run(&["init", "--remove"]);
     assert_eq!((skills(home.path()), skills(repo.path())), (0, 2));
+    assert!(!hooked());
+}
+
+#[test]
+fn a_finished_session_shows_what_the_agent_picked() {
+    let (repo, home) = setup();
+    let root = repo.path().canonicalize().unwrap();
+    let code = "export const MAX_ATTEMPTS = 5;\nexport const LOCK_MS = 15 * 60_000;\n";
+    std::fs::write(root.join("lockout.ts"), code).unwrap();
+    let log = home.path().join(".claude/projects").join(root.to_string_lossy().replace(|c: char| !c.is_ascii_alphanumeric(), "-"));
+    std::fs::create_dir_all(&log).unwrap();
+    let line = |kind: &str, content: Value| serde_json::json!({ "type": kind, "sessionId": "abcdef123456", "cwd": root, "timestamp": "2026-01-01T00:00:00Z", "message": { "role": kind, "content": content } }).to_string();
+    let write = serde_json::json!([{ "type": "tool_use", "id": "w", "name": "Write", "input": { "file_path": root.join("lockout.ts"), "content": code } }]);
+    std::fs::write(log.join("abcdef123456.jsonl"), [line("user", "Lock an account for 15 minutes".into()), line("assistant", write)].join("\n")).unwrap();
+    let run = |args: &[&str]| {
+        let output = unsaid(args).arg("--repo").arg(&root).env("HOME", home.path()).env_remove("CLAUDE_CONFIG_DIR").env_remove("CODEX_HOME").output().unwrap();
+        (output.status.success(), String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr))
+    };
+    let (_, said) = run(&["review"]);
+    assert!(said.contains("1 from you") && said.contains("max attempts = 5") && said.contains("lockout.ts:1") && !said.contains("lock ms"), "{said}");
+    assert!(run(&["settle", "max attempts = 3"]).0);
+    let (passed, said) = run(&["review", "--check"]);
+    assert!(!passed && said.contains("you decided 3"), "{said}");
+    let gate = |extra: &str| {
+        let payload = serde_json::json!({ "transcript_path": log.join("abcdef123456.jsonl"), "last_assistant_message": extra }).to_string();
+        let mut child = unsaid(&["gate"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), payload.as_bytes()).unwrap();
+        String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+    };
+    assert!(gate("Done.").contains("the user decided 3"));
+    std::fs::remove_file(root.join(".unsaid")).unwrap();
+    assert!(gate("Done.").contains("max attempts = 5") && gate("It allows 5 attempts.").is_empty());
+    assert!(run(&["settle", "MAX_ATTEMPTS=5"]).0);
+    assert!(run(&["review", "--check"]).0);
 }

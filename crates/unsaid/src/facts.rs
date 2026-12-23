@@ -44,13 +44,133 @@ static RUST_ERROR: LazyLock<Regex> = LazyLock::new(|| regex(r"\b(?:return\s+)?Er
 static DEPENDENCY: LazyLock<Regex> = LazyLock::new(|| regex(r#"^\s*"?(@?[\w./-]+)"?\s*[:=]\s*[{"]"#));
 static ASSUMED: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)(?://|#|\*|--)\s*(.*\b(?:assum|we treat|treated as|by design|intentionally|note:)\w*.*)"));
 static ROUNDING: LazyLock<Regex> = LazyLock::new(|| regex(r"\b(Math\.(?:round|floor|ceil|trunc)|toFixed|ROUND_[A-Z_]+|\.round\(|\.floor\(|\.ceil\(|\bround\()"));
+static ASSUMES: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)(?://+|#|^\s*\*)\s*(.*\bassum(?:e|es|ed|ing|ption)\b.*)"));
+// `catch (e) {}` and `catch { return null; }`, a comment inside or not.
+static CAUGHT: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r#"\bcatch\s*(?:\([^)]*\))?\s*\{\s*(?:(?://[^\n]*|/\*[^*]*\*/)\s*)*(?:return\s*(null|undefined|false|\[\]|\{\}|""|'')?\s*;?\s*)?\}"#)
+});
+static PROMISE: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r#"\.catch\(\s*(?:\(\w*\)|\w+)\s*=>\s*(?:\{\s*\}|(null|undefined|false|\[\]|\(\{\}\)|""|''))\s*\)"#)
+});
+static EXCEPT: LazyLock<Regex> =
+    LazyLock::new(|| regex(r#"(?m)^[ \t]*except\b[^\n:]*:\s*(?:#[^\n]*\s*)*(?:pass\b|continue\b|return\s+(None|False|\[\]|\{\}|""|''))"#));
+// `"httpx>=0.27"` in a list of a pyproject.toml.
+static REQUIREMENT: LazyLock<Regex> = LazyLock::new(|| regex(r#""([A-Za-z][\w.-]*)(?:\[[^\]]*\])?\s*[<>=~!]=[^"]*""#));
+static INSTALL: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"\b(?:(?:npm|pnpm|yarn|bun)\s+(?:add|install|i)|cargo\s+add|(?:uv|poetry)\s+add|pip3?\s+install)\b([^\n;&|]*)")
+});
 
-fn is_test(path: &str) -> bool {
+/// A number under the name the code gives it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Pick {
+    pub question: String,
+    pub answer: String,
+}
+
+/// Every number a piece of code chose, with the line it stands on.
+pub fn placed(code: &str) -> Vec<(Pick, usize)> {
+    let hits = NUMBER.captures_iter(code).chain(DEFAULT.captures_iter(code));
+    hits.filter_map(|hit| {
+        let question = question(&hit[1]);
+        // Counters start at zero everywhere; that decides nothing.
+        let counter = matches!(&hit[2], "0" | "1") && question.split(' ').count() == 1;
+        let line = code[..hit.get(1)?.start()].matches('\n').count() + 1;
+        (question.len() > 1 && !counter).then(|| (Pick { question, answer: number(&hit[2]) }, line))
+    })
+    .collect()
+}
+
+pub fn picks(code: &str) -> Vec<Pick> {
+    placed(code).into_iter().map(|(pick, _)| pick).collect()
+}
+
+/// Code that meets an error and hides it, with what it does instead and where.
+pub fn hidden_failures(code: &str) -> Vec<(String, usize)> {
+    let hits = CAUGHT.captures_iter(code).chain(PROMISE.captures_iter(code)).chain(EXCEPT.captures_iter(code));
+    let mut out: Vec<(String, usize)> = hits
+        .filter_map(|hit| {
+            let does = hit.get(1).map_or_else(|| "ignored".to_owned(), |value| format!("returns {}", value.as_str().trim_matches(['(', ')'])));
+            Some((does, code[..hit.get(0)?.start()].matches('\n').count() + 1))
+        })
+        .collect();
+    out.sort_by_key(|(_, line)| *line);
+    out
+}
+
+/// Comments in which the code says that it assumes something.
+pub fn assumptions(code: &str) -> Vec<(String, usize)> {
+    code.lines().enumerate().filter_map(|(at, line)| Some((ASSUMES.captures(line)?[1].trim().to_owned(), at + 1))).collect()
+}
+
+pub fn is_manifest(path: &str) -> bool {
+    matches!(path.rsplit('/').next(), Some("package.json" | "Cargo.toml" | "pyproject.toml"))
+}
+
+/// Packages a manifest takes from outside, each with its line.
+pub fn packages(manifest: &str) -> BTreeMap<String, usize> {
+    let own = |line: &str| ["workspace", "path =", "file:", "link:"].iter().any(|mark| line.contains(mark));
+    let names = dependencies(manifest);
+    let mut out = BTreeMap::new();
+    for (at, line) in manifest.lines().enumerate() {
+        if let Some(name) = DEPENDENCY.captures(line).map(|hit| hit[1].to_owned()).filter(|name| names.contains(name) && !own(line)) {
+            out.entry(name).or_insert(at + 1);
+        }
+        // `dependencies = ["httpx>=0.27"]` in a pyproject.toml.
+        for hit in REQUIREMENT.captures_iter(line).filter(|_| !line.contains(" = {")) {
+            out.entry(hit[1].to_owned()).or_insert(at + 1);
+        }
+    }
+    out
+}
+
+/// The packages a shell command installs into a project.
+pub fn installs(command: &str) -> Vec<String> {
+    const VALUED: [&str; 11] = ["-F", "--filter", "--features", "-p", "--package", "-C", "--prefix", "--dir", "--cwd", "--index-url", "--group"];
+    let mut out = Vec::new();
+    for hit in INSTALL.captures_iter(command) {
+        let mut words = hit[1].split_whitespace();
+        while let Some(word) = words.next() {
+            if word.starts_with('-') {
+                if VALUED.contains(&word) {
+                    words.next();
+                }
+                continue;
+            }
+            let word = word.trim_matches(['"', '\'']);
+            let bare = match word.char_indices().skip(1).find(|(_, c)| matches!(c, '@' | '<' | '>' | '=' | '~' | '!' | '[')) {
+                Some((at, _)) => &word[..at],
+                None => word,
+            };
+            let named = bare.starts_with('@') || !bare.contains('/');
+            if named && !bare.starts_with('.') && bare.chars().all(|c| c.is_ascii_alphanumeric() || "@/-_.".contains(c)) && !bare.is_empty() {
+                out.push(bare.to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// Whether a file holds code that decides something, rather than text or a test.
+pub fn is_code(path: &str) -> bool {
+    !is_test(path) && !is_lockfile(path) && !is_text(path)
+}
+
+/// `Cargo.lock` and `package-lock.json`, but not `lockout.ts`.
+fn is_lockfile(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.contains(".lock") || name.contains("-lock.")
+}
+
+fn is_text(name: &str) -> bool {
+    matches!(name.rsplit('.').next(), Some("md" | "txt" | "json" | "toml" | "yml" | "yaml" | "css" | "svg"))
+}
+
+pub fn is_test(path: &str) -> bool {
     path.split(['/', '.', '_', '-']).any(|part| matches!(part, "test" | "tests" | "spec" | "__tests__"))
 }
 
 /// `maxRetries`, `MAX_RETRIES` and `max-retries` are one question.
-fn question(name: &str) -> String {
+pub fn question(name: &str) -> String {
     let mut out = String::new();
     let mut lower = false;
     for c in name.chars() {
@@ -66,7 +186,7 @@ fn question(name: &str) -> String {
 }
 
 /// `5_000` and `5 * 1000` are one answer.
-fn number(text: &str) -> String {
+pub fn number(text: &str) -> String {
     let product = text.split('*').map(|part| part.trim().replace('_', "").parse::<f64>()).try_fold(1.0, |total, part| part.map(|part| total * part));
     product.map_or_else(|_| text.to_owned(), |value| value.to_string())
 }
@@ -108,7 +228,7 @@ pub fn facts(base: &Path, dir: &Path) -> Facts {
     let mut tests = false;
     for (path, text) in files(dir) {
         let old = before.get(&path);
-        if old == Some(&text) || path.contains("lock") {
+        if old == Some(&text) || is_lockfile(&path) {
             continue;
         }
         let new = added(old.map_or("", String::as_str), &text);
@@ -128,7 +248,7 @@ pub fn facts(base: &Path, dir: &Path) -> Facts {
             sets.entry("new dependencies").or_default().extend(names);
             continue;
         }
-        if matches!(name.rsplit('.').next(), Some("md" | "txt" | "json" | "toml" | "yml" | "yaml" | "css" | "svg")) {
+        if is_text(name) {
             continue;
         }
         for line in new.lines() {
@@ -136,13 +256,8 @@ pub fn facts(base: &Path, dir: &Path) -> Facts {
                 sets.entry("written assumptions").or_default().insert(note[1].trim().to_owned());
             }
         }
-        for hit in NUMBER.captures_iter(&new).chain(DEFAULT.captures_iter(&new)) {
-            let question = question(&hit[1]);
-            // Counters start at zero everywhere; that decides nothing.
-            let counter = matches!(&hit[2], "0" | "1") && question.split(' ').count() == 1;
-            if question.len() > 1 && !counter {
-                numbers.entry(question).or_default().insert(number(&hit[2]));
-            }
+        for pick in picks(&new) {
+            numbers.entry(pick.question).or_default().insert(pick.answer);
         }
         let mut collect = |key, pattern: &Regex| sets.entry(key).or_default().extend(pattern.captures_iter(&new).map(|hit| hit[1].to_owned()));
         collect("status codes", &STATUS);
@@ -184,6 +299,26 @@ fn dependencies(manifest: &str) -> BTreeSet<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn hidden_errors_are_found_and_handled_ones_are_not() {
+        let hidden = hidden_failures("try { a() } catch (e) {}\ntry { b() } catch {\n  // gone\n  return null;\n}\nc().catch(() => []);\ntry { d() } catch (e) { log(e); }\n");
+        assert_eq!(hidden, [("ignored".into(), 1), ("returns null".into(), 2), ("returns []".into(), 6)]);
+        assert_eq!(hidden_failures("try:\n    a()\nexcept KeyError:\n    pass\nexcept ValueError as e:\n    raise X from e\n"), [("ignored".into(), 3)]);
+    }
+
+    #[test]
+    fn installed_packages_are_named_without_versions_and_flags() {
+        assert_eq!(installs("cd web && pnpm --version; pnpm add -D zod@4 @scope/kit@1.2 --filter web && npm install"), ["zod", "@scope/kit"]);
+        assert_eq!(installs("cargo add serde --features derive; pip install \"httpx>=0.27\" ./local"), ["serde", "httpx"]);
+    }
+
+    #[test]
+    fn a_manifest_lists_what_comes_from_outside() {
+        let cargo = "[dependencies]\nregex = \"1\"\nown = { path = \"../own\" }\n[package]\nname = \"x\"\n";
+        assert_eq!(packages(cargo), BTreeMap::from([("regex".into(), 2)]));
+        assert_eq!(packages("[project]\ndependencies = [\n  \"httpx>=0.27\",\n]\n"), BTreeMap::from([("httpx".into(), 3)]));
+    }
+
     fn attempt(files: &[(&str, &str)]) -> Facts {
         let (base, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         std::fs::write(base.path().join("old.js"), "const LIMIT = 9;\n").unwrap();
@@ -221,6 +356,12 @@ mod tests {
         assert_eq!(found.stated["status codes"], "429");
         assert_eq!(found.stated["tests"], "none");
         assert!(!found.numbers.contains_key("i") && !found.numbers.contains_key("limit"), "only what the attempt added");
+    }
+
+    #[test]
+    fn a_lockout_is_not_a_lockfile() {
+        assert!(is_code("src/lockout.ts") && is_code("lock.rs"));
+        assert!(!is_code("Cargo.lock") && !is_code("web/pnpm-lock.yaml") && !is_code("bun.lockb"));
     }
 
     #[test]
