@@ -164,6 +164,13 @@ pub fn apply(host: &Host, tool: &str, program: &Path, wishes: &[Wish], home: &Pa
     Ok(Some(file))
 }
 
+/// Homebrew keeps every version in a folder of its own and removes the old
+/// ones. The link in its `bin` stays, so hooks name that.
+fn lasting(tool: &str, program: PathBuf) -> PathBuf {
+    let prefix = program.ancestors().find(|dir| dir.ends_with(Path::new("Cellar").join(tool))).and_then(|dir| dir.ancestors().nth(2));
+    prefix.map(|prefix| prefix.join("bin").join(tool)).filter(|link| link.exists()).unwrap_or(program)
+}
+
 /// The `init` command: sets the tool up for every agent found here, or for the
 /// ones named, and says what it did. Removing looks at every agent.
 pub fn init(tool: &str, only: &[String], remove: bool, wishes: impl Fn(&Host) -> Vec<(Moment, String)>) -> anyhow::Result<()> {
@@ -172,7 +179,7 @@ pub fn init(tool: &str, only: &[String], remove: bool, wishes: impl Fn(&Host) ->
         bail!("{unknown} has no hooks {tool} can answer through; it knows {}", known.join(", "));
     }
     let home = PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).context("no home folder")?);
-    let program = std::env::current_exe()?;
+    let program = lasting(tool, std::env::current_exe()?);
     let chosen = |host: &&Host| if only.is_empty() { remove || host.installed() } else { only.iter().any(|id| id == host.id) };
     let (mut found, mut failed) = (0, 0);
     for host in HOSTS.iter().filter(chosen) {
@@ -352,6 +359,17 @@ export default {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hooks_name_the_link_that_survives_an_upgrade() {
+        let prefix = tempfile::tempdir().unwrap();
+        let program = prefix.path().join("Cellar/x/0.1.0/bin/x");
+        assert_eq!(lasting("x", program.clone()), program, "no link, no change");
+        std::fs::create_dir(prefix.path().join("bin")).unwrap();
+        std::fs::write(prefix.path().join("bin/x"), "").unwrap();
+        assert_eq!(lasting("x", program), prefix.path().join("bin/x"));
+        assert_eq!(lasting("x", "/usr/bin/x".into()), Path::new("/usr/bin/x"));
+    }
 
     const WISHES: &[Wish] = &[(Moment::After, "nudge --agent x"), (Moment::Failed, "nudge --agent x"), (Moment::Stop, "gate")];
 

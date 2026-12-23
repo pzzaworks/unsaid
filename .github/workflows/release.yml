@@ -1,0 +1,58 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  draft:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The tag names the version of the crate
+        run: test "$TAG" = "v$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "unsaid") | .version')"
+      - run: gh release view "$TAG" || gh release create "$TAG" --draft --generate-notes --title "$TAG"
+
+  build:
+    needs: draft
+    strategy:
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-apple-darwin, os: macos-15 }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p unsaid --target ${{ matrix.target }}
+      - name: Upload
+        run: |
+          gzip -9 -n -c "target/${{ matrix.target }}/release/unsaid" > "unsaid-${{ matrix.target }}.gz"
+          gh release upload "$TAG" "unsaid-${{ matrix.target }}.gz" --clobber
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Pack the npm package with the checksums of these builds
+        run: |
+          mkdir files && gh release download "$TAG" --dir files --pattern '*.gz'
+          test "$(ls files | wc -l)" -eq 4
+          (cd files && sha256sum *.gz) | tee SHA256SUMS
+          sums=$(jq -Rn '[inputs | split("  ") | { (.[1]): .[0] }] | add' SHA256SUMS)
+          jq --arg version "${TAG#v}" --argjson sums "$sums" '.version = $version | .checksums = $sums' npm/package.json > package.json
+          mv package.json npm/package.json && cp README.md LICENSE npm/
+          npm pack ./npm
+          gh release upload "$TAG" SHA256SUMS pzzaworks-unsaid-*.tgz --clobber
+          gh release edit "$TAG" --draft=false

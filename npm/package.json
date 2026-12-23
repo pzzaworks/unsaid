@@ -1,0 +1,32 @@
+{
+  "name": "@pzzaworks/unsaid",
+  "version": "0.0.0",
+  "description": "Shows what a coding agent decided for you: limits, packages and hidden errors you never asked for",
+  "license": "MIT",
+  "homepage": "https://unsaid.pzza.works",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pzzaworks/unsaid.git"
+  },
+  "type": "module",
+  "bin": {
+    "unsaid": "run.mjs"
+  },
+  "files": [
+    "run.mjs"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "ai-agents",
+    "coding-agent",
+    "claude-code",
+    "codex",
+    "cli"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "checksums": {}
+}

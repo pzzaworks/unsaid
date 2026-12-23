@@ -143,6 +143,8 @@ fn a_finished_session_shows_what_the_agent_picked() {
     };
     let (_, said) = run(&["review"]);
     assert!(said.contains("1 from you") && said.contains("max attempts = 5") && said.contains("lockout.ts:1") && !said.contains("lock ms"), "{said}");
+    let (_, page) = run(&["review", "--markdown"]);
+    assert!(page.contains("| `max attempts = 5` | `lockout.ts:1` | not named by the agent |") && page.contains("No test was written."), "{page}");
     assert!(run(&["settle", "max attempts = 3"]).0);
     let (passed, said) = run(&["review", "--check"]);
     assert!(!passed && said.contains("you decided 3"), "{said}");

@@ -106,6 +106,9 @@ enum Command {
         repo: PathBuf,
         #[arg(long)]
         json: bool,
+        /// Print Markdown, for a pull request.
+        #[arg(long, conflicts_with = "json")]
+        markdown: bool,
     },
     /// A stop hook: has the agent tell you what it decided before it finishes.
     Gate,
@@ -205,10 +208,12 @@ fn main() -> anyhow::Result<ExitCode> {
             let candidates = results.iter().map(candidate).collect::<anyhow::Result<Vec<_>>>()?;
             show(&read(&candidates, &look.probes, &prompt), &look.format)?;
         }
-        Command::Review { session, all, check, repo, json } => {
+        Command::Review { session, all, check, repo, json, markdown } => {
             let review = newest(&repo.canonicalize()?, session.as_deref())?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&review)?);
+            } else if markdown {
+                print!("{}", page(&review, all));
             } else {
                 report(&review, all);
             }
@@ -316,6 +321,30 @@ fn gate(payload: &str) -> anyhow::Result<Option<String>> {
         lines.join("\n")
     );
     Ok(Some(serde_json::json!({ "decision": "block", "reason": reason }).to_string()))
+}
+
+/// The review for the people who read the pull request.
+fn page(review: &Review, all: bool) -> String {
+    let cell = |text: &str| text.replace('|', "\\|").replace('`', "'");
+    let mut out = String::from("### What the agent decided\n\n");
+    let shown: Vec<&Choice> = review.choices.iter().filter(|choice| all || choice.rule || choice.settled.is_some()).collect();
+    if shown.is_empty() {
+        out.push_str("Nothing that was not asked for.\n");
+    } else {
+        out.push_str("Nobody asked for these. Is each one what you want?\n\n| Decision | Where | |\n| --- | --- | --- |\n");
+    }
+    for choice in shown {
+        let note = match &choice.settled {
+            Some(answer) => format!("the project settled on `{}`", cell(answer)),
+            None if choice.mentioned => "named by the agent".into(),
+            None => "not named by the agent".into(),
+        };
+        out.push_str(&format!("| `{}` | `{}:{}` | {note} |\n", cell(&choice.to_string()), cell(&choice.file), choice.line));
+    }
+    if !review.tested {
+        out.push_str("\nNo test was written.\n");
+    }
+    out + "\n<sub>From the session's log, by [Unsaid](https://unsaid.pzza.works)</sub>\n"
 }
 
 fn report(review: &Review, all: bool) {

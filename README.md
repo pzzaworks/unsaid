@@ -76,11 +76,25 @@ Run the prompt several times and the answers show which questions those were. Yo
 
 ## Installation
 
-You need Rust 1.90 or newer:
+With Node.js 20 or newer, on macOS or Linux:
+
+```bash
+npm install -g @pzzaworks/unsaid
+```
+
+With Homebrew:
+
+```bash
+brew install pzzaworks/tap/unsaid
+```
+
+Or with Rust 1.90 or newer:
 
 ```bash
 cargo install unsaid
 ```
+
+To try it once, `npx @pzzaworks/unsaid review` is enough.
 
 Unsaid starts the agents you have installed and signed in to. It has no account or server of its own.
 
@@ -127,8 +141,23 @@ Options of `review`:
 | `--all` | Show every value, not only limits, times, sizes and money |
 | `--check` | Exit with 1 when the code differs from a decision in `.unsaid` |
 | `--json` | Print JSON |
+| `--markdown` | Print Markdown, for a pull request |
 
 `settle` also takes `"package zod = no"` for a package you do not want, and `"on error = throw"` for a project where no error may be hidden. Commit `.unsaid`, and everyone's sessions are held to it.
+
+### In a pull request
+
+Let the people who review the code see what was decided along the way:
+
+```bash
+unsaid review --markdown | gh pr comment --body-file -
+```
+
+With [Byheart](https://github.com/pzzaworks/byheart), the comment also says what the agent wrote from memory:
+
+```bash
+{ unsaid review --markdown; byheart audit --markdown; } | gh pr comment --body-file -
+```
 
 Options of `ask`:
 
