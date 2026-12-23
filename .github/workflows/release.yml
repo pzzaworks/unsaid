@@ -25,20 +25,24 @@ jobs:
     strategy:
       matrix:
         include:
-          - { target: aarch64-apple-darwin, os: macos-15 }
-          - { target: x86_64-apple-darwin, os: macos-15 }
-          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
-          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
+          # One machine builds for both kinds of Mac, as they are hard to get.
+          - { targets: aarch64-apple-darwin x86_64-apple-darwin, os: macos-latest }
+          - { targets: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+          - { targets: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
     runs-on: ${{ matrix.os }}
+    env:
+      TARGETS: ${{ matrix.targets }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add $TARGETS
       - run: cargo test --workspace --locked
-      - run: cargo build --release --locked -p unsaid --target ${{ matrix.target }}
-      - name: Upload
+      - name: Build and upload
         run: |
-          gzip -9 -n -c "target/${{ matrix.target }}/release/unsaid" > "unsaid-${{ matrix.target }}.gz"
-          gh release upload "$TAG" "unsaid-${{ matrix.target }}.gz" --clobber
+          for target in $TARGETS; do
+            cargo build --release --locked -p unsaid --target "$target"
+            gzip -9 -n -c "target/$target/release/unsaid" > "unsaid-$target.gz"
+            gh release upload "$TAG" "unsaid-$target.gz" --clobber
+          done
 
   publish:
     needs: build

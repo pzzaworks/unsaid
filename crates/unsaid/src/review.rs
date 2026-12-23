@@ -138,6 +138,8 @@ fn meaning(pick: &Pick) -> Option<String> {
 
 static AMOUNT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+(?:\.\d+)?)[\s-]*([a-z]+)").expect("a valid pattern"));
 
+static SPACED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d{1,3}(?:\s\d{3})+\b").expect("a valid pattern"));
+
 /// Whether the words around a number are about what the name is about.
 fn about(around: &str, question: &str) -> bool {
     const SAME: [&[&str]; 4] = [
@@ -167,7 +169,7 @@ enum Trust {
 #[derive(Default)]
 struct Prose {
     lower: String,
-    /// Without the separators in `5,000` and `5_000`.
+    /// Without the separators in `5,000`, `5_000` and `5 000`.
     plain: String,
     amounts: Vec<(f64, String)>,
 }
@@ -175,7 +177,12 @@ struct Prose {
 impl Prose {
     fn new(text: &str) -> Self {
         let lower = text.to_lowercase();
-        let plain = lower.replace(['_', ','], "");
+        let mut plain = lower.replace(['_', ','], "");
+        // "400 413" can be two numbers, so the text also stays as it was.
+        let joined = SPACED.replace_all(&plain, |hit: &regex::Captures| hit[0].split_whitespace().collect::<String>()).into_owned();
+        if joined != plain {
+            plain = format!("{plain}\n{joined}");
+        }
         let amounts = AMOUNT.captures_iter(&plain).filter_map(|hit| Some((hit[1].parse().ok()?, hit[2].to_owned()))).collect();
         Self { lower, plain, amounts }
     }
@@ -599,6 +606,8 @@ mod tests {
         assert!(gives(&Prose::new("a 10MB upload"), &pick("max size", "10485760"), Trust::Near));
         assert!(gives(&Prose::new("wait 5s"), &pick("timeout", "5000"), Trust::Near) && gives(&Prose::new("a 30-second limit"), &pick("limit seconds", "30"), Trust::Near));
         assert!(gives(&Prose::new("up to 5,000 rows"), &pick("max rows", "5000"), Trust::Near));
+        assert!(gives(&Prose::new("`windowMs` (default 60 000)"), &pick("default window ms", "60000"), Trust::Near));
+        assert!(gives(&Prose::new("fails with status 400 413"), &pick("fail status", "413"), Trust::Near));
         assert!(!gives(&Prose::new("15 files"), &pick("lock ms", "900000"), Trust::Near) && !gives(&Prose::new("version 3.5"), &pick("max retries", "3"), Trust::Near));
     }
 

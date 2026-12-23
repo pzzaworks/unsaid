@@ -67,21 +67,40 @@ pub struct Pick {
     pub answer: String,
 }
 
-/// Every number a piece of code chose, with the line it stands on.
+/// Every number a piece of code chose, with the line it stands on. An example
+/// in a comment chooses nothing.
 pub fn placed(code: &str) -> Vec<(Pick, usize)> {
+    numbers(code).filter(|(_, at)| !commented(code, *at)).map(|(pick, at)| (pick, code[..at].matches('\n').count() + 1)).collect()
+}
+
+/// Every number under a name, comments included.
+pub fn picks(code: &str) -> Vec<Pick> {
+    numbers(code).map(|(pick, _)| pick).collect()
+}
+
+/// Whether this place is inside a comment.
+fn commented(code: &str, at: usize) -> bool {
+    // A block that opens a line and has not closed yet. `src/*` opens nothing.
+    let opens = code[..at].match_indices("/*").filter(|(slash, _)| code[..*slash].lines().next_back().is_none_or(|line| code[..*slash].ends_with('\n') || line.trim().is_empty())).last();
+    if opens.is_some_and(|(open, _)| !code[open..at].contains("*/")) {
+        return true;
+    }
+    let start = code[..at].rfind('\n').map_or(0, |end| end + 1);
+    let line = code[start..].lines().next().unwrap_or_default().trim_start();
+    let before = &code[start..at];
+    // `#[arg(default_value_t = 3)]` is code, and so is what follows `https://`.
+    line.starts_with("* ") || (line.starts_with('#') && !line.starts_with("#[")) || before.match_indices("//").any(|(slashes, _)| !before[..slashes].ends_with(':'))
+}
+
+fn numbers(code: &str) -> impl Iterator<Item = (Pick, usize)> {
     let hits = NUMBER.captures_iter(code).chain(DEFAULT.captures_iter(code));
     hits.filter_map(|hit| {
         let question = question(&hit[1]);
         // Counters start at zero everywhere; that decides nothing.
         let counter = matches!(&hit[2], "0" | "1") && question.split(' ').count() == 1;
-        let line = code[..hit.get(1)?.start()].matches('\n').count() + 1;
-        (question.len() > 1 && !counter).then(|| (Pick { question, answer: number(&hit[2]) }, line))
+        let at = hit.get(1)?.start();
+        (question.len() > 1 && !counter).then(|| (Pick { question, answer: number(&hit[2]) }, at))
     })
-    .collect()
-}
-
-pub fn picks(code: &str) -> Vec<Pick> {
-    placed(code).into_iter().map(|(pick, _)| pick).collect()
 }
 
 /// Code that meets an error and hides it, with what it does instead and where.
@@ -298,6 +317,17 @@ fn dependencies(manifest: &str) -> BTreeSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_example_in_a_comment_is_no_choice() {
+        let code = "/**\n * new Queue({retry: 2, timeout: 5000})\n */\n# limit = 7\n// size = 9\nf(); // depth: 4\n#[arg(default_value_t = 3)]\nconst u = \"https://a.b\"; const maxTries = 6;\n";
+        let found: Vec<String> = placed(code).into_iter().map(|(pick, line)| format!("{} {} {line}", pick.question, pick.answer)).collect();
+        assert_eq!(found, ["default value t 3 7", "max tries 6 8"]);
+        // A block without a star on every line, and code behind a closed one.
+        let code = "\t/**\n\tExample:\n\tky({failureThreshold: 3})\n\t*/\n\tresetTimeout = 9;\n/* why */ const maxHosts = 4;\nglob(\"src/*\"); const maxFiles = 8;\n";
+        let found: Vec<String> = placed(code).into_iter().map(|(pick, line)| format!("{} {} {line}", pick.question, pick.answer)).collect();
+        assert_eq!(found, ["reset timeout 9 5", "max hosts 4 6", "max files 8 7"]);
+    }
 
     #[test]
     fn hidden_errors_are_found_and_handled_ones_are_not() {

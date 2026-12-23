@@ -1,6 +1,6 @@
 [package]
 name = "unsaid"
-version = "0.3.0"
+version = "0.3.1"
 description = "Shows what a coding agent decided for you: limits, packages and hidden errors you never asked for"
 repository = "https://github.com/pzzaworks/unsaid"
 homepage = "https://unsaid.pzza.works"

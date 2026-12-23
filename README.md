@@ -238,6 +238,18 @@ Both agents were on both sides. All eight also locked an account after 5 wrong p
 
 These are two prompts and a few attempts each: do not read rates into it, or a ranking of agents. Full write-up: [The part you left out](https://unsaid.pzza.works/research/left-out).
 
+Claude Code with Haiku also got six feature requests in open-source repositories, six times each. Its code held 39 numbers that nobody had asked for:
+
+| Where the agent told you about a number | Numbers |
+| --- | --- |
+| Named in its closing message | 32 of 39 |
+| Only in a code example | 5 of 39 |
+| Nowhere | 2 of 39 |
+
+So for small requests the closing message already says most of it, and the stop hook stays silent: replayed over these 36 runs, it speaks once, about a default the agent had not mentioned. Full write-up: [It mostly tells you](https://unsaid.pzza.works/research/already-told).
+
+The numbers were nearly the same in every run, but the behaviour was not. Of six body parsers from one prompt, three refused a body that is not JSON, and three dropped a `__proto__` key. Full write-up: [Same numbers, different code](https://unsaid.pzza.works/research/same-numbers).
+
 ## When to use it
 
 Use Unsaid before a prompt that matters: one you will reuse, hand to somebody else, or run where a silent default is expensive, such as security, money or data.
