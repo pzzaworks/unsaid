@@ -3,19 +3,28 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # Builds a tag again, with the workflow as it is now.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The tag to build
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 env:
   GH_TOKEN: ${{ github.token }}
-  TAG: ${{ github.ref_name }}
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   draft:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
       - name: The tag names the version of the crate
         run: test "$TAG" = "v$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "unsaid") | .version')"
       - run: gh release view "$TAG" || gh release create "$TAG" --draft --generate-notes --title "$TAG"
@@ -25,8 +34,8 @@ jobs:
     strategy:
       matrix:
         include:
-          # One machine builds for both kinds of Mac, as they are hard to get.
-          - { targets: aarch64-apple-darwin x86_64-apple-darwin, os: macos-latest }
+          # One Intel machine builds for both kinds of Mac, as the ARM ones are often all taken.
+          - { targets: aarch64-apple-darwin x86_64-apple-darwin, os: macos-15-intel }
           - { targets: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
           - { targets: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
     runs-on: ${{ matrix.os }}
@@ -34,6 +43,8 @@ jobs:
       TARGETS: ${{ matrix.targets }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
       - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add $TARGETS
       - run: cargo test --workspace --locked
       - name: Build and upload
@@ -49,6 +60,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
       - name: Pack the npm package with the checksums of these builds
         run: |
           mkdir files && gh release download "$TAG" --dir files --pattern '*.gz'
