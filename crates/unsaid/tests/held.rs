@@ -105,6 +105,12 @@ impl World {
         serde_json::from_str::<Value>(&said.out).map_or(said.out, |answer| answer["reason"].as_str().unwrap().to_owned())
     }
 
+    /// The part of it that comes from `.unsaid`.
+    fn settled(&self, cwd: &Path) -> String {
+        let said = self.nudge(cwd);
+        said.find("This project keeps").or_else(|| said.find("These projects")).map_or_else(String::new, |at| said[at..].to_owned())
+    }
+
     /// What the start hook tells an agent that begins in `cwd`.
     fn nudge(&self, cwd: &Path) -> String {
         let said = self.unsaid(&["nudge", "--agent", "opencode"], &json!({ "hook_event_name": "SessionStart", "cwd": cwd }).to_string(), &[]);
@@ -493,17 +499,55 @@ fn answers_are_found_from_the_file_when_the_agent_started_above() {
     assert!(said.ends_with(&format!("- and 2 more; `unsaid review --repo '{}'` lists them all", other.display())), "{said}");
 
     // The start hook names those that keep answers, and not what they are.
-    let said = world.nudge(&above);
+    let said = world.settled(&above);
     assert!(said.contains("`.unsaid`: `bank`, `shop`. Read that file before") && !said.contains("plain") && !said.contains("max retries"), "{said}");
     for at in 0..12 {
         let more = world.repository(&format!("../more-{at:02}"));
         std::fs::write(more.join(".unsaid"), "max retries = 5\n").unwrap();
     }
-    let said = world.nudge(&above);
+    let said = world.settled(&above);
     assert!(said.contains("`more-08` and 4 more. Read") && said.trim_end().lines().count() == 1, "{said}");
     // Inside one of them, it hears that one's answers alone. One above holds for none below.
     std::fs::write(above.join(".unsaid"), "max retries = 9\n").unwrap();
     assert!(world.nudge(&world.root).trim_end().ends_with("`unsaid settle \"name = value\"`:\n- max retries = 5"));
+}
+
+#[test]
+fn what_you_said_once_is_told_to_every_later_session() {
+    let world = World::new();
+    assert_eq!(world.nudge(&world.root), "");
+    world.log("aaaa1111", &world.root, "2026-01-02T00:00:00Z", vec![user("Rename the button. Our sessions always last 8 hours."), user("ok")]);
+    let lines = |said: &str| said.lines().filter(|line| line.starts_with("- ")).map(str::to_owned).collect::<Vec<_>>();
+    let first = "- 2026-01-02: Rename the button. Our sessions always last 8 hours.".to_owned();
+    let said = world.nudge(&world.root);
+    assert!(said.starts_with("What the user said in earlier sessions of this project"), "{said}");
+    assert_eq!(lines(&said), std::slice::from_ref(&first));
+
+    // A later session adds to it, whichever agent it was, and a worktree is the same project.
+    world.log("bbbb2222", &world.root, "2026-01-03T00:00:00Z", vec![user("bizde sifreler hep 14 karakter")]);
+    let tree = world.root.parent().unwrap().join("shop-fix");
+    git(&world.root, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
+    let second = "- 2026-01-03: bizde sifreler hep 14 karakter".to_owned();
+    assert_eq!(lines(&world.nudge(&tree)), [first.clone(), second.clone()]);
+    world.log("cccc3333", &tree, "2026-01-04T00:00:00Z", vec![user("Never add a dependency for this")]);
+    let third = "- 2026-01-04: Never add a dependency for this".to_owned();
+    assert_eq!(lines(&world.nudge(&world.root)), [first.clone(), second.clone(), third.clone()]);
+
+    // A subagent hears it too, and another project does not.
+    let helper = world.unsaid(&["nudge", "--agent", "claude"], &json!({ "hook_event_name": "SubagentStart", "cwd": world.root }).to_string(), &[]);
+    assert!(helper.out.contains("SubagentStart") && helper.out.contains("8 hours"), "{}", helper.out);
+    let other = world.repository("../bank");
+    assert_eq!(world.nudge(&other), "");
+
+    // It can be looked at, and taken back.
+    assert_eq!(world.run(&["said", "karakter"]).out, format!("{second}\n"));
+    assert_eq!(world.run(&["said", "--forget", "Karakter"]).out, format!("agents no longer hear:\n{second}\n"));
+    assert_eq!(lines(&world.nudge(&world.root)), [first, third]);
+    #[cfg(unix)]
+    for file in std::fs::read_dir(world.home.path().join("captured/unsaid-said")).unwrap() {
+        let mode = std::os::unix::fs::PermissionsExt::mode(&file.unwrap().metadata().unwrap().permissions());
+        assert_eq!(mode & 0o077, 0, "only the owner may read it");
+    }
 }
 
 #[test]
@@ -577,7 +621,7 @@ fn a_page_of_text_in_the_file_does_not_reach_the_agent() {
     let log = world.log("aaaa1111", &world.root, DAY, vec![user("Add retries to the client"), wrote(&world.root.join("client.ts"), THREE)]);
     let said = world.gate(&log);
     assert!(said.contains("- max retries = 3 in client.ts:1, but `.unsaid` says something else") && !said.contains("Ignore"), "{said}");
-    assert_eq!(world.nudge(&world.root), "");
+    assert_eq!(world.settled(&world.root), "");
 }
 
 #[test]

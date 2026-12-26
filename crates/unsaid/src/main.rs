@@ -12,6 +12,7 @@ mod plan;
 mod report;
 mod review;
 mod run;
+mod said;
 mod settled;
 mod split;
 
@@ -126,7 +127,7 @@ enum Command {
     },
     /// A stop hook: has the agent tell you what it decided before it finishes.
     Gate,
-    /// A start hook: tells the agent what this project settled in `.unsaid`.
+    /// A start hook: tells the agent what you said in earlier sessions here, and what `.unsaid` settles.
     Nudge {
         #[arg(long)]
         agent: String,
@@ -136,6 +137,16 @@ enum Command {
         /// For example `"max attempts = 5"`, `"limit in src/ = 20"`, `"package zod = no"` or `"file .github/workflows = no"`.
         #[arg(required = true)]
         decisions: Vec<String>,
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+    },
+    /// Show what you said in earlier sessions of this project, as the next agent hears it.
+    Said {
+        /// Only what holds these words.
+        words: Vec<String>,
+        /// Stop telling agents the messages that hold the words.
+        #[arg(long, requires = "words")]
+        forget: bool,
         #[arg(long, default_value = ".")]
         repo: PathBuf,
     },
@@ -298,6 +309,18 @@ fn start() -> anyhow::Result<ExitCode> {
                 Err(error) => eprintln!("unsaid: {error:#}"),
             }
         }
+        Command::Said { words, forget, repo } => {
+            let (repo, words) = (hook::project(&repo.canonicalize()?), words.join(" "));
+            let found = if forget { said::forget(&repo, &words)? } else { said::read(&repo) };
+            let wanted = words.to_lowercase();
+            let found: Vec<_> = found.iter().filter(|saying| saying.text.to_lowercase().contains(&wanted)).collect();
+            if found.is_empty() {
+                eprintln!("nothing you said in {} is on this machine{}", repo.display(), if words.is_empty() { String::new() } else { format!(" with \"{words}\"") });
+            } else if forget {
+                println!("agents no longer hear:");
+            }
+            found.into_iter().for_each(|saying| println!("{}", said::line(saying)));
+        }
         Command::Settle { decisions, repo } => {
             let repo = hook::project(&repo.canonicalize()?);
             let read = |line: &String| Rule::read(line, &repo).with_context(|| format!("write `{line}` as `name = value`"));
@@ -385,12 +408,14 @@ fn hooks(remove: bool) -> anyhow::Result<()> {
     }
     setup::init("unsaid", &[], remove, |host| {
         let mut wishes = vec![(Moment::Start, format!("nudge --agent {}", host.id))];
+        // A subagent writes code too, and hears nothing of what its caller was told.
+        wishes.push((Moment::Helper, format!("nudge --agent {}", host.id)));
         wishes.extend(GATED.contains(&host.id).then(|| (Moment::Stop, "gate".into())));
         wishes
     })
 }
 
-/// Tells an agent, as its session starts, what the project has settled.
+/// Tells an agent, as its session starts, what the user said here before and what the project has settled.
 fn nudge(agent: &str, payload: &str) -> anyhow::Result<Option<String>> {
     /// More than this at every start would cost more than it saves.
     const MOST: usize = 40;
@@ -399,7 +424,8 @@ fn nudge(agent: &str, payload: &str) -> anyhow::Result<Option<String>> {
     }
     let payload: serde_json::Value = serde_json::from_str(payload).context("the hook payload is not JSON")?;
     let folder = payload["cwd"].as_str().or_else(|| payload["workspace_roots"][0].as_str()).unwrap_or(".");
-    let settled = Settled::open(&hook::project(Path::new(folder)))?;
+    let repo = hook::project(Path::new(folder));
+    let settled = Settled::open(&repo)?;
     let mut lines: Vec<String> = settled.rules().iter().map(|rule| format!("- {rule}")).filter(|line| brief(line)).collect();
     if lines.len() > MOST {
         let more = lines.len() - MOST;
@@ -407,7 +433,8 @@ fn nudge(agent: &str, payload: &str) -> anyhow::Result<Option<String>> {
         lines.push(format!("- and {more} more in `.unsaid`"));
     }
     let own = (!lines.is_empty()).then(|| format!("This project keeps these decisions in `.unsaid`. Hold the code you write to them. Ask the user before you use another answer, and keep what they choose with `unsaid settle \"name = value\"`:\n{}", lines.join("\n")));
-    let text = own.into_iter().chain(below(Path::new(folder))).collect::<Vec<_>>().join("\n");
+    let settled = own.into_iter().chain(below(Path::new(folder))).collect::<Vec<_>>().join("\n");
+    let text = said::tell(&repo, settled.chars().count()).into_iter().chain(Some(settled).filter(|text| !text.is_empty())).collect::<Vec<_>>().join("\n\n");
     if text.is_empty() {
         return Ok(None);
     }

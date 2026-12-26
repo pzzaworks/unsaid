@@ -5,16 +5,20 @@
 //! the user's place, what the agent said, which tools it called and what those
 //! tools answered. Agents without a
 //! readable local log can be captured through their hooks (see [`hook`]). [`setup`]
-//! registers a tool with those hooks and [`reply`] answers through them.
+//! registers a tool with those hooks and [`reply`] answers through them. [`pages`]
+//! keeps what a tool took from each conversation, and [`words`] prepares what was
+//! said in one for being told in another.
 
 pub mod action;
 pub mod discover;
 pub mod hook;
 pub mod model;
+pub mod pages;
 pub mod parse;
 pub mod reply;
 pub mod setup;
 pub mod shell;
+pub mod words;
 
 pub use action::{Action, actions};
 pub use discover::{Source, discover, helpers, latest, load, map_sessions, map_sources};

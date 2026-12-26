@@ -155,6 +155,12 @@ pub fn claude(file: &Path) -> anyhow::Result<Session> {
 /// Text in the user's place, told apart by who put it there. Newer logs name
 /// the origin, older ones only mark what is not for the user to see.
 fn words(record: &Value, text: String) -> EventKind {
+    // A command of the agent's own, such as `/compact`. What the user wrote after it is theirs.
+    if let Some((_, rest)) = text.split_once("<command-name>").filter(|(before, _)| before.trim().is_empty() || before.contains("<command-message>")) {
+        let name = rest.split("</command-name>").next().unwrap_or_default().trim_start_matches('/');
+        let args = rest.split_once("<command-args>").and_then(|(_, args)| args.split("</command-args>").next()).unwrap_or_default().trim();
+        return if args.is_empty() || record["isMeta"] == true { EventKind::Notice(text) } else { EventKind::User(format!("/{name} {args}")) };
+    }
     const PROGRAM: [&str; 9] = [
         "<task-notification>",
         "<local-command-stdout>",
@@ -768,7 +774,7 @@ mod tests {
                 "notice:done",
                 "notice:a skill",
                 "notice:<local-command-stdout>ok</local-command-stdout>",
-                "user:<command-name>/review</command-name><command-args>max 5</command-args>",
+                "user:/review max 5",
                 "user:while you work",
                 "user:with a picture",
                 "notice:from another agent",

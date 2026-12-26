@@ -790,7 +790,7 @@ fn chosen(text: &str) -> Vec<String> {
 }
 
 /// How Codex hands over the instruction files: as a message in your name.
-fn is_instructions(text: &str) -> bool {
+pub fn is_instructions(text: &str) -> bool {
     ["# AGENTS.md instructions", "<user_instructions>"].iter().any(|start| text.trim_start().starts_with(start))
 }
 

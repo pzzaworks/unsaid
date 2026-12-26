@@ -170,11 +170,11 @@ fn init_writes_to_home_or_to_the_project() {
 
 #[test]
 fn a_session_starts_with_what_the_project_settled() {
-    let (repo, _) = setup();
+    let (repo, home) = setup();
     let start = |agent: &str| {
         let payload = serde_json::json!({ "hook_event_name": "SessionStart", "cwd": repo.path().join("src") }).to_string();
         std::fs::create_dir_all(repo.path().join("src")).unwrap();
-        let mut child = unsaid(&["nudge", "--agent", agent]).env_remove("UNSAID_RUN").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut child = unsaid(&["nudge", "--agent", agent]).env("HOME", home.path()).env_remove("XDG_DATA_HOME").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
         std::io::Write::write_all(&mut child.stdin.take().unwrap(), payload.as_bytes()).unwrap();
         String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
     };
