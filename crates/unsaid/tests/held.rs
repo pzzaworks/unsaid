@@ -551,6 +551,29 @@ fn what_you_said_once_is_told_to_every_later_session() {
 }
 
 #[test]
+fn a_request_brings_back_what_you_said_about_it_long_ago() {
+    let world = World::new();
+    world.log("aaaa1111", &world.root, "2026-01-02T00:00:00Z", vec![user("Rename the button. The reset links die after 45 minutes here.")]);
+    let traffic = |n: usize| user(&format!("The {} in row {n} costs {} cents now, we only sold {} of it with the old tag", ["bowl", "spoon", "towel"][n % 3], n * 7, n + 2));
+    world.log("bbbb2222", &world.root, "2026-01-03T00:00:00Z", (0..300).map(traffic).collect());
+    let ask = |agent: &str, prompt: &str, more: Value| {
+        let mut payload = json!({ "hook_event_name": "UserPromptSubmit", "cwd": world.root, "prompt": prompt });
+        payload.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        world.unsaid(&["nudge", "--agent", agent], &payload.to_string(), &[]).out
+    };
+    let request = "Write tokens.ts with an export resetLinkExpired(createdAt, now)";
+    let told = ask("claude", request, json!({}));
+    assert!(told.contains("UserPromptSubmit") && told.contains("… The reset links die after 45 minutes here."), "{told}");
+    // It is not told twice, whether the agent keeps a log or hands over what it heard.
+    let log = world.home.path().join("now.jsonl");
+    std::fs::write(&log, json!({ "attachment": serde_json::from_str::<Value>(&told).unwrap()["hookSpecificOutput"]["additionalContext"] }).to_string()).unwrap();
+    assert!(!ask("claude", request, json!({ "transcript_path": log })).contains("45 minutes"));
+    assert!(!ask("opencode", request, json!({ "heard": json!(["The reset links die after 45 minutes here."]).to_string() })).contains("45 minutes"));
+    // Going on is no new subject.
+    assert_eq!(ask("claude", "ok, go on", json!({})), "");
+}
+
+#[test]
 fn what_you_answered_or_typed_in_a_dialog_is_your_word() {
     let world = World::new();
     world.write("client.ts", THREE);

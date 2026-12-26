@@ -127,7 +127,7 @@ enum Command {
     },
     /// A stop hook: has the agent tell you what it decided before it finishes.
     Gate,
-    /// A start hook: tells the agent what you said in earlier sessions here, and what `.unsaid` settles.
+    /// A start and prompt hook: tells the agent what you said in earlier sessions here, and what `.unsaid` settles.
     Nudge {
         #[arg(long)]
         agent: String,
@@ -398,6 +398,9 @@ fn helpers(log: &Path) -> Vec<Session> {
     agent_sessions::helpers(log).iter().filter_map(|file| parse::claude(file).ok()).collect()
 }
 
+/// Agents that pass on what a hook says to a request.
+const TOLD: [&str; 7] = ["claude", "codex", "opencode", "gemini", "qwen", "droid", "codebuddy"];
+
 /// Agents whose transcript a stop hook can read.
 const GATED: [&str; 2] = ["claude", "codex"];
 
@@ -410,12 +413,14 @@ fn hooks(remove: bool) -> anyhow::Result<()> {
         let mut wishes = vec![(Moment::Start, format!("nudge --agent {}", host.id))];
         // A subagent writes code too, and hears nothing of what its caller was told.
         wishes.push((Moment::Helper, format!("nudge --agent {}", host.id)));
+        wishes.extend(TOLD.contains(&host.id).then(|| (Moment::Prompt, format!("nudge --agent {}", host.id))));
         wishes.extend(GATED.contains(&host.id).then(|| (Moment::Stop, "gate".into())));
         wishes
     })
 }
 
 /// Tells an agent, as its session starts, what the user said here before and what the project has settled.
+/// With a request, it adds what the user said about that.
 fn nudge(agent: &str, payload: &str) -> anyhow::Result<Option<String>> {
     /// More than this at every start would cost more than it saves.
     const MOST: usize = 40;
@@ -425,6 +430,9 @@ fn nudge(agent: &str, payload: &str) -> anyhow::Result<Option<String>> {
     let payload: serde_json::Value = serde_json::from_str(payload).context("the hook payload is not JSON")?;
     let folder = payload["cwd"].as_str().or_else(|| payload["workspace_roots"][0].as_str()).unwrap_or(".");
     let repo = hook::project(Path::new(folder));
+    if let Some(asked) = payload["prompt"].as_str() {
+        return Ok(said::recall(&repo, asked, &agent_sessions::seek::log(&payload)).map(|text| agent_sessions::reply::reply(agent, &payload, &text)));
+    }
     let settled = Settled::open(&repo)?;
     let mut lines: Vec<String> = settled.rules().iter().map(|rule| format!("- {rule}")).filter(|line| brief(line)).collect();
     if lines.len() > MOST {

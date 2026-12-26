@@ -16,6 +16,7 @@ pub mod model;
 pub mod pages;
 pub mod parse;
 pub mod reply;
+pub mod seek;
 pub mod setup;
 pub mod shell;
 pub mod words;

@@ -307,7 +307,7 @@ fn merge(settings: &mut Value, host: &Host, tool: &str, program: &Path, wishes: 
 /// OpenCode has no command hooks, so a small plugin passes its calls on.
 fn plugin(host: &Host, tool: &str, program: &Path, wishes: &[Wish]) -> String {
     let args = |moment: Moment| wishes.iter().find(|(at, _)| *at == moment).map(|(_, args)| args.split_whitespace().collect::<Vec<_>>());
-    let list = json!({ "SessionStart": args(Moment::Start), "PostToolUse": args(Moment::After), "PostToolUseFailure": args(Moment::Failed) });
+    let list = json!({ "SessionStart": args(Moment::Start), "UserPromptSubmit": args(Moment::Prompt), "PostToolUse": args(Moment::After), "PostToolUseFailure": args(Moment::Failed) });
     PLUGIN
         .replace("__MARK__", &mark(tool))
         .replace("__ID__", &json!(format!("{tool}-{}", host.id)).to_string())
@@ -346,11 +346,24 @@ export default {
   async setup(ctx) {
     const cwd = ctx.location.directory;
     const started = new Map();
+    const answers = new Map();
     await ctx.session.hook("context", async (event) => {
       const id = event.sessionID ?? "";
       if (!started.has(id)) started.set(id, ask("SessionStart", { session_id: id, cwd }));
       const text = await started.get(id);
       if (text && !event.system.some((part) => part.text === text)) event.system.push({ type: "text", text });
+      if (!ARGS.UserPromptSubmit) return;
+      // The model sees every message again at every step, so an answer stays with its request.
+      const heard = [text];
+      for (const message of event.messages) {
+        if (message.role !== "user" || !Array.isArray(message.content)) continue;
+        const prompt = textOf(message);
+        const key = `${id} ${message.id ?? prompt}`;
+        if (!answers.has(key)) answers.set(key, ask("UserPromptSubmit", { session_id: id, cwd, prompt, heard: JSON.stringify(heard) }));
+        const said = await answers.get(key);
+        if (said && !message.content.some((part) => part.text === said)) message.content.push({ type: "text", text: said });
+        heard.push(prompt, said);
+      }
     });
     await ctx.tool.hook("execute.after", async (event) => {
       const failed = event.status === "error";
