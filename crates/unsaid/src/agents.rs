@@ -73,11 +73,39 @@ pub struct Runner {
     pub command: Vec<String>,
 }
 
+/// The agents in `claude,own=run --tags a,b {prompt},codex`. A command of your
+/// own may hold commas, so it ends only behind its prompt and before another agent.
+pub fn specs(list: &[String]) -> Vec<String> {
+    let begins = |rest: &str| {
+        let rest = rest.trim_start();
+        let after = rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || "-_.:/#".contains(c));
+        let id = rest.split([',', ':']).next().unwrap_or_default().trim();
+        (after.len() < rest.len() && after.starts_with('=')) || AGENTS.iter().any(|agent| agent.id == id)
+    };
+    let mut out = Vec::new();
+    for text in list {
+        let mut from = 0;
+        for (at, _) in text.match_indices(',') {
+            let own = &text[from..at];
+            if own.contains('=') && !(own.contains(PROMPT) && begins(&text[at + 1..])) {
+                continue;
+            }
+            out.push(own.trim().to_owned());
+            from = at + 1;
+        }
+        out.push(text[from..].trim().to_owned());
+    }
+    out.retain(|spec| !spec.is_empty());
+    out
+}
+
 impl Runner {
     /// With `plan`, the agent is started read-only where it has such a mode.
     pub fn parse(spec: &str, plan: bool) -> anyhow::Result<Self> {
         if let Some((name, command)) = spec.split_once('=') {
-            let command: Vec<String> = command.split_whitespace().map(str::to_owned).collect();
+            let (mut commands, _) = agent_sessions::shell::parse(command);
+            anyhow::ensure!(commands.len() == 1, "the command for {name} must be one program and its arguments; put anything longer in a script");
+            let command = commands.remove(0).words;
             anyhow::ensure!(command.iter().any(|word| word == PROMPT), "the command for {name} needs a {PROMPT} word");
             return Ok(Self { name: name.to_owned(), command });
         }
@@ -114,6 +142,17 @@ mod tests {
         assert_eq!(planning("claude:haiku"), "claude -p --permission-mode plan --model haiku {prompt}");
         assert_eq!(planning("opencode:a/b"), "opencode run --agent plan --model a/b {prompt}");
         assert_eq!(planning("gemini"), Runner::parse("gemini", false).unwrap().command.join(" "));
+    }
+
+    #[test]
+    fn a_comma_in_an_own_command_does_not_end_it() {
+        let read = |list: &str| specs(&[list.to_owned()]);
+        assert_eq!(read("claude,opencode:a/b"), ["claude", "opencode:a/b"]);
+        assert_eq!(read("claude,nobody"), ["claude", "nobody"]);
+        assert_eq!(read("a=run --tools Read,Edit,Write {prompt},b=run {prompt} --tags x,y,codex"), ["a=run --tools Read,Edit,Write {prompt}", "b=run {prompt} --tags x,y", "codex"]);
+        assert_eq!(read("m:a/b=echo {prompt},m:a_b=echo {prompt}"), ["m:a/b=echo {prompt}", "m:a_b=echo {prompt}"]);
+        assert_eq!(Runner::parse("a=sh -c 'echo hi > hi.txt' {prompt}", false).unwrap().command, ["sh", "-c", "echo hi > hi.txt", "{prompt}"]);
+        assert!(Runner::parse("a=echo {prompt} | cat", false).is_err());
     }
 
     #[test]

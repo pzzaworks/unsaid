@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use crate::facts::{Answers, Facts};
+use crate::facts::{Answers, Facts, Pick};
+use crate::review::Prose;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -143,7 +144,7 @@ pub fn read(attempts: &[Attempt], prompt: &str) -> Reading {
     let differs = |name: &String| numbers.iter().filter_map(|own| own.get(name)).collect::<BTreeSet<_>>().len() > 1;
     let disputed: Vec<Answers> = numbers.iter().map(|own| own.iter().filter(|(name, _)| differs(name)).map(|(name, value)| (name.clone(), value.clone())).collect()).collect();
     compare(attempts, &disputed, false, prompt, &mut out);
-    shared_numbers(attempts, prompt, &mut out);
+    shared_numbers(attempts, prompt, &differs, &mut out);
     out.split.sort_by(|a, b| b.observed.cmp(&a.observed).then(b.spread.total_cmp(&a.spread)).then_with(|| a.question.cmp(&b.question)));
     out
 }
@@ -179,11 +180,13 @@ fn compare(attempts: &[Attempt], sides: &[Answers], observed: bool, prompt: &str
     }
 }
 
-/// Numbers most attempts chose, whatever each of them called it.
-fn shared_numbers(attempts: &[Attempt], prompt: &str, out: &mut Reading) {
+/// Numbers most attempts chose, whatever each of them called it. A name they
+/// part on is an open question already, and no agreement.
+fn shared_numbers(attempts: &[Attempt], prompt: &str, differs: &impl Fn(&String) -> bool, out: &mut Reading) {
+    let prompt = Prose::new(prompt);
     let mut chosen: BTreeMap<&str, (BTreeSet<usize>, BTreeSet<&str>)> = BTreeMap::new();
     for (at, attempt) in attempts.iter().enumerate() {
-        for (name, values) in &attempt.facts.numbers {
+        for (name, values) in attempt.facts.numbers.iter().filter(|(name, _)| !differs(name)) {
             for value in values {
                 let entry = chosen.entry(value).or_default();
                 entry.0.insert(at);
@@ -198,7 +201,8 @@ fn shared_numbers(attempts: &[Attempt], prompt: &str, out: &mut Reading) {
         let answer = duration(value, &names).map_or_else(|| value.to_owned(), |time| format!("{value} ({time})"));
         let question = names.iter().take(4).copied().collect::<Vec<_>>().join(", ");
         let item = Assumption { question, answer, attempts: who.len(), observed: false };
-        if said(prompt, value) { out.said.push(item) } else { out.assumed.push(item) }
+        // "15 minutes" and "five" give 900000 and 5 as well.
+        if names.iter().any(|name| prompt.answers(&Pick { question: (*name).to_owned(), answer: value.to_owned() })) { out.said.push(item) } else { out.assumed.push(item) }
     }
 }
 
@@ -218,8 +222,9 @@ pub fn brief(reading: &Reading) -> String {
     };
     part(if reading.planned { "Decide these before any code is written" } else { "Decide these before the next run" }, split.iter().map(ask).collect());
     part("Worded differently; decide the ones that really differ", unclear.iter().map(ask).collect());
-    let who = if reading.planned { "everyone who raised them chose the same" } else { "every attempt assumed them" };
-    let assumed = reading.assumed.iter().map(|item| format!("- {}: {}\n", item.question, flat(&item.answer)));
+    let who = if reading.planned { "everyone who raised them chose the same" } else { "most attempts assumed them" };
+    let share = |item: &Assumption| if reading.planned { String::new() } else { format!(" ({} of {})", item.attempts, reading.attempts.len()) };
+    let assumed = reading.assumed.iter().map(|item| format!("- {}: {}{}\n", item.question, flat(&item.answer), share(item)));
     part(&format!("Confirm or change these; {who}"), assumed.collect());
     let raised = reading.raised.iter().map(|item| format!("- {}: {} ({})\n", item.question, item.answer, item.attempt));
     part("Only one attempt named these, so nothing is known about the others", raised.collect());
@@ -269,5 +274,13 @@ mod tests {
         assert_eq!(assumed, ["429", "900000 (15 minutes)"]);
         assert_eq!(reading.said[0].answer, "5");
         assert_eq!(read(&attempts(), "Lock for 1.5 hours after 15 tries").said.len(), 0, "5 is not in 1.5 or 15");
+        assert_eq!(read(&attempts(), "Lock for 15 minutes after five tries").said.len(), 2, "a unit and a word give a value too");
+    }
+
+    #[test]
+    fn what_the_attempts_part_on_is_not_also_shared() {
+        let own = |name, tries, minutes| attempt(name, &[], &[("max tries", tries), ("lock minutes", minutes)]);
+        let reading = read(&[own("a", "5", "15"), own("b", "15", "5"), own("c", "5", "30")], "");
+        assert_eq!((reading.split.len(), reading.assumed.len()), (2, 0));
     }
 }

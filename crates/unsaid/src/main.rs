@@ -54,7 +54,7 @@ enum Command {
     Ask {
         prompt: String,
         /// Agents to run: `claude`, `opencode:some/model`, or `name=cmd {prompt}`.
-        #[arg(long, value_delimiter = ',', required = true)]
+        #[arg(long, required = true)]
         agents: Vec<String>,
         /// Attempts per agent. Two or more tell a habit from a coin flip.
         #[arg(long, short = 'n', default_value_t = 1)]
@@ -76,7 +76,7 @@ enum Command {
     Plan {
         prompt: String,
         /// Agents to ask: `claude`, `opencode:some/model`, or `name=cmd {prompt}`.
-        #[arg(long, value_delimiter = ',', required = true)]
+        #[arg(long, required = true)]
         agents: Vec<String>,
         /// Answers per agent. Two or more tell a habit from a coin flip.
         #[arg(long, short = 'n', default_value_t = 1)]
@@ -112,6 +112,11 @@ enum Command {
     },
     /// A stop hook: has the agent tell you what it decided before it finishes.
     Gate,
+    /// A start hook: tells the agent what this project settled in `.unsaid`.
+    Nudge {
+        #[arg(long)]
+        agent: String,
+    },
     /// Keep decisions in `.unsaid`, so that `review` stays silent until the code differs.
     Settle {
         /// For example `"max attempts = 5"`.
@@ -135,7 +140,7 @@ enum Command {
     },
     /// List the agents this tool can start.
     Agents,
-    /// Set unsaid up for your coding agents: a skill for before the work, a stop hook for after it.
+    /// Set unsaid up for your coding agents: a skill and a start hook for before the work, a stop hook for after it.
     Init {
         /// Only the skill, in this project's folders rather than your home folder.
         #[arg(long)]
@@ -146,8 +151,16 @@ enum Command {
     },
 }
 
-fn main() -> anyhow::Result<ExitCode> {
+fn main() -> ExitCode {
     agent_sessions::allow_closed_pipe();
+    // 1 is an answer of `review --check`, so a failure is something else.
+    start().unwrap_or_else(|error| {
+        eprintln!("Error: {error:?}");
+        ExitCode::from(2)
+    })
+}
+
+fn start() -> anyhow::Result<ExitCode> {
     match Cli::parse().command {
         Command::Agents => {
             for agent in AGENTS {
@@ -157,7 +170,7 @@ fn main() -> anyhow::Result<ExitCode> {
             }
         }
         Command::Ask { prompt, agents, times, jobs, limit, repo, keep, look } => {
-            let (runners, repo) = ready(&agents, times, &repo, false)?;
+            let (runners, repo, folder) = ready(&agents, times, &repo, false)?;
             let temporary = tempfile::Builder::new().prefix("unsaid-").tempdir()?;
             let work = match &keep {
                 Some(dir) => {
@@ -166,21 +179,33 @@ fn main() -> anyhow::Result<ExitCode> {
                 }
                 None => temporary.path().canonicalize()?,
             };
+            run::end_with_me(temporary.path(), &work)?;
             eprintln!("{} attempts", runners.len() * times);
-            let plan = Plan { repo: &repo, prompt: &prompt, runners: &runners, times, jobs, limit: Duration::from_secs(limit * 60), work: &work, apart: false };
-            let candidates = run::run(&plan)?;
+            let plan = Plan { repo: &repo, folder: &folder, prompt: &prompt, runners: &runners, times, jobs, limit: Duration::from_secs(limit * 60), work: &work, apart: false };
+            let mut candidates = run::run(&plan)?;
+            // One result alone says nothing, and it was the expensive part.
+            if let [only] = &candidates[..]
+                && let Some(runner) = runners.iter().find(|runner| runner.name == only.agent)
+            {
+                eprintln!("only {} finished, running it again", only.name);
+                let work = work.join("again");
+                std::fs::create_dir(&work)?;
+                let more = run::run(&Plan { runners: std::slice::from_ref(runner), times: 1, work: &work, ..plan })?;
+                candidates.extend(more.into_iter().map(|other| Candidate { name: format!("{} again", other.agent), ..other }));
+            }
             if candidates.len() < 2 {
                 bail!("fewer than two attempts finished, so there is nothing to compare");
             }
             show(&read(&candidates, &look.probes, &prompt), &look.format)?;
         }
         Command::Plan { prompt, agents, times, jobs, limit, repo, format } => {
-            let (runners, repo) = ready(&agents, times, &repo, true)?;
+            let (runners, repo, folder) = ready(&agents, times, &repo, true)?;
             let temporary = tempfile::Builder::new().prefix("unsaid-").tempdir()?;
             let work = temporary.path().canonicalize()?;
+            run::end_with_me(temporary.path(), &work)?;
             let asked = plan::instruction(&prompt);
             eprintln!("{} plans", runners.len() * times);
-            let plan = Plan { repo: &repo, prompt: &asked, runners: &runners, times, jobs, limit: Duration::from_secs(limit * 60), work: &work, apart: true };
+            let plan = Plan { repo: &repo, folder: &folder, prompt: &asked, runners: &runners, times, jobs, limit: Duration::from_secs(limit * 60), work: &work, apart: true };
             let mut answers = stated(&plan)?;
             // An agent that is installed but not signed in should not cost the
             // other one its plan, so whoever answered is asked once more.
@@ -201,15 +226,26 @@ fn main() -> anyhow::Result<ExitCode> {
         Command::Compare { base, results, prompt, look } => {
             let base = base.canonicalize().context("the base folder")?;
             let candidate = |result: &String| -> anyhow::Result<Candidate> {
-                let (name, path) = result.split_once('=').unwrap_or((result, result));
+                let named = result.split_once('=').filter(|_| !Path::new(result).is_dir());
+                let (name, path) = named.unwrap_or((result, result));
                 let dir = Path::new(path).canonicalize().with_context(|| format!("cannot open {path}"))?;
-                Ok(Candidate { name: name.into(), agent: name.split('#').next().unwrap_or(name).into(), dir, base: base.clone() })
+                Ok(Candidate { name: name.into(), agent: name.split('#').next().unwrap_or(name).into(), dir, base: base.clone(), folder: PathBuf::new() })
             };
             let candidates = results.iter().map(candidate).collect::<anyhow::Result<Vec<_>>>()?;
             show(&read(&candidates, &look.probes, &prompt), &look.format)?;
         }
         Command::Review { session, all, check, repo, json, markdown } => {
-            let review = newest(&repo.canonicalize()?, session.as_deref())?;
+            let repo = repo.canonicalize()?;
+            let Some(review) = newest(&repo, session.as_deref())? else {
+                if let Some(id) = session {
+                    bail!("no session {id} left a decision in the code of {}", repo.display());
+                }
+                if json {
+                    println!("null");
+                }
+                eprintln!("no session left a decision in the code of {}", repo.display());
+                return Ok(ExitCode::SUCCESS);
+            };
             if json {
                 println!("{}", serde_json::to_string_pretty(&review)?);
             } else if markdown {
@@ -221,11 +257,11 @@ fn main() -> anyhow::Result<ExitCode> {
                 return Ok(ExitCode::FAILURE);
             }
         }
-        Command::Gate => {
+        command @ (Command::Gate | Command::Nudge { .. }) => {
             let mut payload = String::new();
             std::io::stdin().read_to_string(&mut payload)?;
-            // The agent's work ends well whatever happens here.
-            match gate(&payload) {
+            // The agent's work goes on whatever happens here.
+            match if let Command::Nudge { agent } = &command { nudge(agent, &payload) } else { gate(&payload) } {
                 Ok(Some(answer)) => println!("{answer}"),
                 Ok(None) => {}
                 Err(error) => eprintln!("unsaid: {error:#}"),
@@ -252,7 +288,7 @@ fn main() -> anyhow::Result<ExitCode> {
 }
 
 /// The review of one session: the newest that wrote code here, or the one asked for.
-fn newest(repo: &Path, id: Option<&str>) -> anyhow::Result<Review> {
+fn newest(repo: &Path, id: Option<&str>) -> anyhow::Result<Option<Review>> {
     let (given, settled) = (review::instructions(repo), review::settled(&hook::project(repo))?);
     let logs: Vec<PathBuf> = agent_sessions::discover(&[repo]).into_iter().map(|source| source.file).collect();
     let (found, _) = agent_sessions::map_sessions(&[repo], |session| {
@@ -263,7 +299,7 @@ fn newest(repo: &Path, id: Option<&str>) -> anyhow::Result<Review> {
         let log = logs.iter().find(|log| log.file_stem().is_some_and(|stem| stem == session.id.as_str()));
         review::review(session, &log.map(|log| helpers(log)).unwrap_or_default(), repo, &given, &settled)
     });
-    found.into_iter().max_by(|a, b| a.at.cmp(&b.at)).with_context(|| format!("no readable session left a decision in the code of {}", repo.display()))
+    Ok(found.into_iter().max_by(|a, b| a.at.cmp(&b.at)))
 }
 
 /// The subagents that worked for the conversation in `log`. Claude Code keeps their logs in a folder beside it.
@@ -275,14 +311,41 @@ fn helpers(log: &Path) -> Vec<Session> {
 /// Agents whose transcript a stop hook can read.
 const GATED: [&str; 2] = ["claude", "codex"];
 
-/// Adds the stop hook to the agents on this machine, or takes it out.
+/// Adds the hooks to the agents on this machine, or takes them out.
 fn hooks(remove: bool) -> anyhow::Result<()> {
-    let here = |id: &&str| remove || setup::host_of(id).is_some_and(setup::Host::installed);
-    let agents: Vec<String> = GATED.iter().filter(|id| here(id)).map(|id| (*id).to_owned()).collect();
-    if agents.is_empty() {
+    if !remove && !setup::HOSTS.iter().any(setup::Host::installed) {
         return Ok(());
     }
-    setup::init("unsaid", &agents, remove, |_| vec![(Moment::Stop, "gate".into())])
+    setup::init("unsaid", &[], remove, |host| {
+        let mut wishes = vec![(Moment::Start, format!("nudge --agent {}", host.id))];
+        wishes.extend(GATED.contains(&host.id).then(|| (Moment::Stop, "gate".into())));
+        wishes
+    })
+}
+
+/// Tells an agent, as its session starts, what the project has settled.
+fn nudge(agent: &str, payload: &str) -> anyhow::Result<Option<String>> {
+    /// More than this at every start would cost more than it saves.
+    const MOST: usize = 40;
+    if std::env::var_os("UNSAID_RUN").is_some() {
+        return Ok(None);
+    }
+    let payload: serde_json::Value = serde_json::from_str(payload).context("the hook payload is not JSON")?;
+    let folder = payload["cwd"].as_str().or_else(|| payload["workspace_roots"][0].as_str()).unwrap_or(".");
+    let settled = review::settled(&hook::project(Path::new(folder)))?;
+    // The file comes with the repository, so only short answers get through,
+    // not a page of someone's instructions.
+    let mut lines: Vec<String> = settled.iter().map(|(question, answer)| format!("- {question} = {answer}")).filter(|line| line.len() <= 100).collect();
+    if lines.is_empty() {
+        return Ok(None);
+    }
+    if lines.len() > MOST {
+        let more = lines.len() - MOST;
+        lines.truncate(MOST);
+        lines.push(format!("- and {more} more in `.unsaid`"));
+    }
+    let text = format!("This project keeps these decisions in `.unsaid`. Hold the code you write to them, and ask the user before you use another answer:\n{}", lines.join("\n"));
+    Ok(Some(agent_sessions::reply::reply(agent, &payload, &text)))
 }
 
 /// Reads a stop hook's payload. The answer sends the agent back once, to say
@@ -402,12 +465,16 @@ fn stated(plan: &Plan) -> anyhow::Result<Vec<plan::Answer>> {
     Ok(answers)
 }
 
-/// The agents to start and the repository, once a run can begin.
-fn ready(agents: &[String], times: usize, repo: &Path, plan: bool) -> anyhow::Result<(Vec<Runner>, PathBuf)> {
+/// The agents to start, the repository and the folder in it to start them in,
+/// once a run can begin.
+fn ready(agents: &[String], times: usize, repo: &Path, plan: bool) -> anyhow::Result<(Vec<Runner>, PathBuf, PathBuf)> {
     let repo = repo.canonicalize()?;
     run::outside(&repo)?;
-    let runners = agents.iter().map(|spec| Runner::parse(spec, plan)).collect::<anyhow::Result<Vec<_>>>()?;
-    for runner in &runners {
+    let runners = agents::specs(agents).iter().map(|spec| Runner::parse(spec, plan)).collect::<anyhow::Result<Vec<_>>>()?;
+    for (at, runner) in runners.iter().enumerate() {
+        if runners[..at].iter().any(|other| other.name == runner.name) {
+            bail!("{} is named twice; use -n 2 for more attempts by one agent", runner.name);
+        }
         let program = &runner.command[0];
         if !program.contains('/') && agents::installed(program).is_none() {
             bail!("{program} is not installed");
@@ -416,23 +483,30 @@ fn ready(agents: &[String], times: usize, repo: &Path, plan: bool) -> anyhow::Re
     if runners.len() * times < 2 {
         bail!("one attempt cannot disagree; add an agent or use -n 2");
     }
-    Ok((runners, repo))
+    let (repo, folder) = run::top(&repo)?;
+    let open = run::uncommitted(&repo);
+    if open > 0 {
+        eprintln!("the copies hold the last commit, without your {open} uncommitted {}", if open == 1 { "file" } else { "files" });
+    }
+    Ok((runners, repo, folder))
 }
 
 fn read(candidates: &[Candidate], probes: &[String], prompt: &str) -> Reading {
-    let attempts: Vec<Attempt> = candidates
-        .iter()
-        .map(|candidate| Attempt {
-            name: candidate.name.clone(),
-            agent: candidate.agent.clone(),
-            // Read first: a probe may leave files behind.
-            facts: facts::facts(&candidate.base, &candidate.dir),
-            observed: probes
-                .iter()
-                .map(|probe| (probe.clone(), run::probe(probe, &candidate.dir, Duration::from_secs(60)).unwrap_or_else(|error| format!("({error})"))))
-                .collect(),
-        })
-        .collect();
+    // Read first: a probe may leave files behind.
+    let read = |candidate: &Candidate| Attempt { name: candidate.name.clone(), agent: candidate.agent.clone(), facts: facts::facts(&candidate.base, &candidate.dir), observed: facts::Answers::new() };
+    let mut attempts: Vec<Attempt> = candidates.iter().map(read).collect();
+    for probe in probes {
+        let answers: Vec<Result<String, String>> = candidates.iter().map(|candidate| run::probe(probe, candidate, Duration::from_secs(60))).collect();
+        // A command that works nowhere is a mistake in the command.
+        if answers.iter().all(Result::is_err) {
+            let why = answers.into_iter().find_map(Result::err).unwrap_or_default();
+            eprintln!("`{probe}` fails in every result, so it compares nothing: {why}");
+            continue;
+        }
+        for (attempt, answer) in attempts.iter_mut().zip(answers) {
+            attempt.observed.insert(probe.clone(), answer.unwrap_or_else(|_| "(fails)".into()));
+        }
+    }
     split::read(&attempts, prompt)
 }
 

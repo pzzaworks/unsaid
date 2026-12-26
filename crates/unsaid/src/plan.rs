@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::Value;
 
+use crate::review::WORDS;
 use crate::split::{Assumption, Decision, Nature, Raised, Reading, UNRAISED, nature, said, spread};
 
 /// Topics to file a decision under, with names to reuse so that agents meet.
@@ -96,9 +97,13 @@ static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(\d[\d_,]*(?:\.\d+)?)(?:\s*(ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hours?|days?)\b|([a-z]\w*))?|[a-z][\w']*").expect("a valid pattern")
 });
 
-/// Words that carry meaning, in one spelling. Durations become milliseconds.
+static WRITTEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"\b(?:{})\b", WORDS.join("|"))).expect("a valid pattern"));
+
+/// Words that carry meaning, in one spelling: `three` is `3`, and durations
+/// become milliseconds.
 fn words(text: &str) -> BTreeSet<String> {
     let text = text.to_lowercase();
+    let text = WRITTEN.replace_all(&text, |hit: &regex::Captures| WORDS.iter().position(|word| *word == &hit[0]).unwrap_or_default().to_string());
     TOKEN
         .captures_iter(&text)
         .filter_map(|hit| {
@@ -152,9 +157,13 @@ fn value(choice: &Choice) -> BTreeSet<String> {
     if own.is_empty() { all } else { own }
 }
 
+fn is_number(word: &str) -> bool {
+    word.trim_end_matches("ms").parse::<f64>().is_ok()
+}
+
 /// Whether two answers rule each other out, rather than being worded apart.
 fn differ(one: &BTreeSet<String>, other: &BTreeSet<String>) -> bool {
-    let numbers = |set: &BTreeSet<String>| set.iter().filter(|word| word.trim_end_matches("ms").parse::<f64>().is_ok()).cloned().collect::<BTreeSet<_>>();
+    let numbers = |set: &BTreeSet<String>| set.iter().filter(|word| is_number(word)).cloned().collect::<BTreeSet<_>>();
     let (a, b) = (numbers(one), numbers(other));
     // A time and a count under one key answer two different questions.
     let timed = |set: &BTreeSet<String>| set.iter().all(|word| word.ends_with("ms"));
@@ -244,9 +253,11 @@ fn settle(attempts: &[Answer], group: &Group, prompt: &str, out: &mut Reading, u
         }
     }
     let question = &group[0].choice.key;
-    if let [(_, answer, who)] = &answers[..] {
+    if let [(value, answer, who)] = &answers[..] {
         let item = Assumption { question: question.clone(), answer: answer.clone(), attempts: who.len(), observed: false };
-        if said(prompt, answer) { out.said.push(item) } else { out.assumed.push(item) }
+        // "three tries" gives 3, and "15 min" gives 15 minutes.
+        let given = said(prompt, answer) || (value.iter().all(|word| is_number(word)) && value.is_subset(&words(prompt)));
+        if given { out.said.push(item) } else { out.assumed.push(item) }
         return;
     }
     // Answers join one side unless something rules them out, so a chain of
@@ -289,6 +300,18 @@ mod tests {
     fn answer(name: &str, choices: &[(&str, &str, &str)]) -> Answer {
         let choices = choices.iter().map(|(topic, key, answer)| Choice { topic: (*topic).into(), key: (*key).into(), answer: (*answer).into() }).collect();
         Answer { name: name.into(), agent: name.split('#').next().unwrap().into(), choices }
+    }
+
+    #[test]
+    fn a_number_is_the_same_in_digits_and_in_words() {
+        let answers = [answer("a", &[("limit", "max attempts", "3"), ("timing", "lock duration", "15 minutes")]), answer("b", &[("limit", "max attempts", "three"), ("timing", "lock duration", "15 min")])];
+        let count = |prompt: &str| {
+            let reading = read(&answers, prompt);
+            assert!(reading.split.is_empty());
+            (reading.said.len(), reading.assumed.len())
+        };
+        assert_eq!(count("Lock the account"), (0, 2));
+        assert_eq!(count("Lock the account for 15 min after three failed logins"), (2, 0));
     }
 
     #[test]

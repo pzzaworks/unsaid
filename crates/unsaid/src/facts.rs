@@ -24,15 +24,25 @@ fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a valid pattern")
 }
 
-// `MAX_RETRIES = 3`, `timeoutMs: 5_000`, `limit: usize = 20`, `retries=3`.
+// `MAX_RETRIES = 3  # why`, `timeoutMs: 5_000`, `limit: usize = 20`, `"retries": 3`, `tries := 3`,
+// `const tries int = 3`, `lockMs = 900_000L`, `${TRIES:-3}`.
 static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
-    regex(r"\b([A-Za-z_][\w-]*)\s*(?::\s*[A-Za-z_][\w<>]*\s*)?[:=]\s*(-?\d[\d_]*(?:\.\d+)?(?:\s*\*\s*\d[\d_]*)*)\s*(?:[,;)}\n]|$)")
+    regex(
+        r#"\b([A-Za-z_][\w-]*)["']?(?:\s+(?:u?int|float)\d*)?\s*(?::\s*[A-Za-z_][\w<>]*\s*)?(?::=|:-|[:=])\s*(-?\d[\d_]*(?:\.\d+)?(?:\s*\*\s*\d[\d_]*)*)(?:[uif](?:8|16|32|64|128|size)|[LlFfDdn])?\s*(?:[,;)}\]#\n]|//|/\*|$)"#,
+    )
 });
-// `envInt("MAX_TRIES", 5)`, `process.env.MAX_TRIES ?? 5`, `args.get("limit", 5)`.
+// `LOCK: Duration = Duration::from_secs(900)`, `.timeout(Duration.ofSeconds(30))`,
+// `lock := 15 * time.Minute`, `lock = timedelta(minutes=15)`.
+static DURATION: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r#"\b([A-Za-z_][\w-]*)["']?\s*(?::\s*[A-Za-z_][\w:.]*\s*)?(?::=|[:=(])\s*(?:(?:\w+(?:::|\.))*Duration(?:::|\.)(?:from_|of)([A-Za-z]+)(?:_f32|_f64)?\((-?\d[\d_]*(?:\.\d+)?(?:\s*\*\s*\d[\d_]*)*)\)|(-?\d[\d_]*(?:\.\d+)?(?:\s*\*\s*\d[\d_]*)*)\s*\*\s*time\.([A-Z]\w+)|(?:\w+\.)?timedelta\((\w+)=(-?\d[\d_]*(?:\.\d+)?(?:\s*\*\s*\d[\d_]*)*)\))"#,
+    )
+});
 /// `#[test]`, `#[tokio::test(flavor = "multi_thread")]`, `#[rstest]`.
 static TEST: LazyLock<Regex> = LazyLock::new(|| regex(r"#\[(?:\w+::)*(?:test|rstest|test_case|wasm_bindgen_test)\b"));
 static TEST_ONLY: LazyLock<Regex> = LazyLock::new(|| regex(r"^#\[cfg\((?:test|all\(test\b[^\]]*\))\)\]\s*"));
 static MODULE: LazyLock<Regex> = LazyLock::new(|| regex(r"^(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{$"));
+// `envInt("MAX_TRIES", 5)`, `process.env.MAX_TRIES ?? 5`, `args.get("limit", 5)`.
 static DEFAULT: LazyLock<Regex> = LazyLock::new(|| {
     regex(r#"([A-Za-z_]\w{2,})(?:["'],\s*|["']?\]?\)?\s*(?:\?\?|\|\|)\s*)(\d[\d_]*(?:\.\d+)?(?:\s*\*\s*\d[\d_]*)*)"#)
 });
@@ -74,12 +84,32 @@ pub struct Pick {
 /// Every number a piece of code chose, with the line it stands on. An example
 /// in a comment chooses nothing.
 pub fn placed(code: &str) -> Vec<(Pick, usize)> {
-    numbers(code).filter(|(_, at)| !commented(code, *at)).map(|(pick, at)| (pick, code[..at].matches('\n').count() + 1)).collect()
+    numbers(code).into_iter().filter(|(_, at)| !commented(code, *at)).map(|(pick, at)| (pick, code[..at].matches('\n').count() + 1)).collect()
 }
 
 /// Every number under a name, comments included.
 pub fn picks(code: &str) -> Vec<Pick> {
-    numbers(code).map(|(pick, _)| pick).collect()
+    numbers(code).into_iter().map(|(pick, _)| pick).collect()
+}
+
+/// How many milliseconds a unit has, in the words of any language.
+fn milliseconds(unit: &str) -> Option<f64> {
+    Some(match unit.to_lowercase().as_str() {
+        "nanos" | "nanosecond" | "nanoseconds" => 0.000_001,
+        "micros" | "microsecond" | "microseconds" => 0.001,
+        "ms" | "millis" | "millisecond" | "milliseconds" => 1.0,
+        "s" | "sec" | "secs" | "second" | "seconds" => 1000.0,
+        "mins" | "minute" | "minutes" => 60_000.0,
+        "hour" | "hours" => 3_600_000.0,
+        "day" | "days" => 86_400_000.0,
+        "weeks" => 604_800_000.0,
+        _ => return None,
+    })
+}
+
+/// A name without the unit at its end, and that unit.
+pub fn unit(question: &str) -> (&str, Option<&str>) {
+    question.rsplit_once(' ').filter(|(_, last)| milliseconds(last).is_some()).map_or((question, None), |(name, last)| (name, Some(last)))
 }
 
 /// Whether this place is inside a comment.
@@ -96,15 +126,33 @@ fn commented(code: &str, at: usize) -> bool {
     line.starts_with("* ") || (line.starts_with('#') && !line.starts_with("#[")) || before.match_indices("//").any(|(slashes, _)| !before[..slashes].ends_with(':'))
 }
 
-fn numbers(code: &str) -> impl Iterator<Item = (Pick, usize)> {
+fn numbers(code: &str) -> Vec<(Pick, usize)> {
+    let mut out = Vec::new();
+    let mut spans = Vec::new();
+    for hit in DURATION.captures_iter(code) {
+        // `Some(` and `new(` around a time are no name for it, and how long a
+        // loop sleeps between two looks is no rule.
+        let name = question(&hit[1]);
+        let [value, size] = [(3, 2), (4, 5), (7, 6)].into_iter().find_map(|(value, size)| Some([hit.get(value)?.as_str(), hit.get(size)?.as_str()])).unwrap_or_default();
+        let amount = number(value).parse::<f64>().ok().zip(milliseconds(size)).map(|(value, size)| value * size);
+        if let Some(amount) = amount.filter(|_| !matches!(name.as_str(), "some" | "ok" | "new" | "from" | "return" | "sleep")) {
+            spans.push(hit.get(0).map(|all| all.range()).unwrap_or_default());
+            let question = format!("{} ms", unit(&name).0);
+            out.push((Pick { question, answer: amount.to_string() }, hit.get(1).map_or(0, |name| name.start())));
+        }
+    }
     let hits = NUMBER.captures_iter(code).chain(DEFAULT.captures_iter(code));
-    hits.filter_map(|hit| {
+    out.extend(hits.filter_map(|hit| {
         let question = question(&hit[1]);
         // Counters start at zero everywhere; that decides nothing.
         let counter = matches!(&hit[2], "0" | "1") && question.split(' ').count() == 1;
         let at = hit.get(1)?.start();
-        (question.len() > 1 && !counter).then(|| (Pick { question, answer: number(&hit[2]) }, at))
-    })
+        // `timedelta(minutes=15)` is one time, not also a number of minutes.
+        let new = !spans.iter().any(|span: &std::ops::Range<usize>| span.contains(&at));
+        (question.len() > 1 && !counter && new).then(|| (Pick { question, answer: number(&hit[2]) }, at))
+    }));
+    out.sort_by_key(|(_, at)| *at);
+    out
 }
 
 /// Code that meets an error and hides it, with what it does instead and where.
@@ -220,7 +268,10 @@ pub fn outside_tests(code: &str) -> String {
 }
 
 pub fn is_test(path: &str) -> bool {
-    path.split(['/', '.', '_', '-']).any(|part| matches!(part, "test" | "tests" | "spec" | "__tests__"))
+    let test = |word: &str| matches!(word, "test" | "tests" | "spec" | "specs" | "__tests__");
+    // `LoginTest.java`; a `SpeedTest.tsx` may well be a part of the product.
+    let joined = [".java", ".kt", ".cs", ".swift", ".scala", ".php", ".groovy"].iter().any(|end| path.ends_with(end));
+    path.split(['/', '.', '_', '-']).any(|part| test(&part.to_lowercase()) || (joined && question(part).split(' ').any(test)))
 }
 
 /// `maxRetries`, `MAX_RETRIES` and `max-retries` are one question.
@@ -258,6 +309,9 @@ fn aside(name: &str) -> bool {
 fn files(root: &Path) -> BTreeMap<String, String> {
     WalkBuilder::new(root)
         .hidden(false)
+        // A result may lie in a folder that the repository around it ignores.
+        .parents(false)
+        .require_git(false)
         .filter_entry(|entry| !entry.file_name().to_str().is_some_and(aside))
         .build()
         .filter_map(Result::ok)
@@ -274,54 +328,69 @@ fn added(before: &str, after: &str) -> String {
     diff.iter_all_changes().filter(|change| change.tag() == ChangeTag::Insert).map(|change| change.to_string_lossy().into_owned()).collect()
 }
 
-/// The decisions one attempt made on top of `base`.
+/// What code decides, each with how often it says so.
+#[derive(Default)]
+struct Tally {
+    picks: BTreeMap<Pick, i64>,
+    stated: BTreeMap<(&'static str, String), i64>,
+}
+
+impl Tally {
+    /// Adds what `code` decides, or takes it away again.
+    fn count(&mut self, code: &str, by: i64) {
+        let code = &outside_tests(code);
+        for pick in picks(code) {
+            *self.picks.entry(pick).or_default() += by;
+        }
+        let mut state = |key, what: String| *self.stated.entry((key, what)).or_default() += by;
+        code.lines().filter_map(|line| ASSUMED.captures(line)).for_each(|note| state("written assumptions", note[1].trim().to_owned()));
+        for (key, pattern) in [("status codes", &STATUS), ("environment variables", &ENV), ("rounding", &ROUNDING)] {
+            pattern.captures_iter(code).for_each(|hit| state(key, hit[1].to_owned()));
+        }
+        let failure = "on bad input or failure";
+        THROWS.captures_iter(code).for_each(|hit| state(failure, format!("throws {}", &hit[1])));
+        EMPTY.captures_iter(code).for_each(|hit| state(failure, format!("returns {}", &hit[1])));
+        RUST_ERROR.find_iter(code).for_each(|_| state(failure, "returns an error".into()));
+    }
+}
+
+/// The decisions one attempt made on top of `base`. Code that only moved, was
+/// wrapped in a loop or went to another file decides nothing anew, so what
+/// counts is what the whole project says more often than before.
 pub fn facts(base: &Path, dir: &Path) -> Facts {
-    let before = files(base);
+    let (before, after) = (files(base), files(dir));
     let mut sets: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
-    let mut numbers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut tally = Tally::default();
     let mut tests = false;
-    for (path, text) in files(dir) {
-        let old = before.get(&path);
-        if old == Some(&text) || is_lockfile(&path) {
+    for (path, text) in &after {
+        let old = before.get(path).map(String::as_str);
+        if old == Some(text) || is_lockfile(path) {
             continue;
         }
-        let old_code = outside_tests(old.map_or("", String::as_str));
-        let written = added(old.map_or("", String::as_str), &text);
-        tests |= holds_test(&written) || (is_test(&path) && !written.trim().is_empty());
-        let new = added(&old_code, &outside_tests(&text));
-        if new.trim().is_empty() || is_test(&path) {
+        let written = added(old.unwrap_or_default(), text);
+        tests |= holds_test(&written) || (is_test(path) && !written.trim().is_empty());
+        if is_test(path) {
             continue;
         }
-        if old.is_none() {
+        if old.is_none() && !outside_tests(text).trim().is_empty() {
             sets.entry("new files").or_default().insert(path.clone());
         }
-        let name = path.rsplit('/').next().unwrap_or(&path);
-        if matches!(name, "package.json" | "Cargo.toml" | "pyproject.toml") {
-            let names = dependencies(&text).difference(&dependencies(old.map_or("", String::as_str))).cloned().collect::<Vec<_>>();
+        if is_manifest(path) {
+            let names = dependencies(text).difference(&dependencies(old.unwrap_or_default())).cloned().collect::<Vec<_>>();
             sets.entry("new dependencies").or_default().extend(names);
-            continue;
+        } else if is_code(path) {
+            tally.count(text, 1);
+            tally.count(old.unwrap_or_default(), -1);
         }
-        if is_text(name) {
-            continue;
-        }
-        for line in new.lines() {
-            if let Some(note) = ASSUMED.captures(line) {
-                sets.entry("written assumptions").or_default().insert(note[1].trim().to_owned());
-            }
-        }
-        for pick in picks(&new) {
-            numbers.entry(pick.question).or_default().insert(pick.answer);
-        }
-        let mut collect = |key, pattern: &Regex| sets.entry(key).or_default().extend(pattern.captures_iter(&new).map(|hit| hit[1].to_owned()));
-        collect("status codes", &STATUS);
-        collect("environment variables", &ENV);
-        collect("rounding", &ROUNDING);
-        let failure = sets.entry("on bad input or failure").or_default();
-        failure.extend(THROWS.captures_iter(&new).map(|hit| format!("throws {}", &hit[1])));
-        failure.extend(EMPTY.captures_iter(&new).map(|hit| format!("returns {}", &hit[1])));
-        if RUST_ERROR.is_match(&new) {
-            failure.insert("returns an error".into());
-        }
+    }
+    let gone = before.iter().filter(|(path, _)| !after.contains_key(*path) && is_code(path));
+    gone.for_each(|(_, text)| tally.count(text, -1));
+    for ((key, what), _) in tally.stated.into_iter().filter(|(_, count)| *count > 0) {
+        sets.entry(key).or_default().insert(what);
+    }
+    let mut numbers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (pick, _) in tally.picks.into_iter().filter(|(_, count)| *count > 0) {
+        numbers.entry(pick.question).or_default().insert(pick.answer);
     }
     let join = |set: BTreeSet<String>| set.into_iter().collect::<Vec<_>>().join(", ");
     let mut stated: Answers = sets.into_iter().filter(|(_, set)| !set.is_empty()).map(|(key, set)| (key.to_owned(), join(set))).collect();
@@ -442,6 +511,40 @@ mod tests {
         assert_eq!(found.stated["status codes"], "429");
         assert_eq!(found.stated["tests"], "none");
         assert!(!found.numbers.contains_key("i") && !found.numbers.contains_key("limit"), "only what the attempt added");
+    }
+
+    #[test]
+    fn reads_numbers_the_way_each_language_writes_them() {
+        let read = |code: &str| placed(code).into_iter().map(|(pick, _)| format!("{} {}", pick.question, pick.answer)).collect::<Vec<_>>();
+        assert_eq!(read("MAX_ATTEMPTS = 5  # per account\nLOCK_SECONDS = 15 * 60  # 15 minutes\nSETTINGS = {\"max_retries\": 3, 'timeout': 30}\n"), ["max attempts 5", "lock seconds 900", "max retries 3", "timeout 30"]);
+        assert_eq!(read("const maxTries = 5 // per account\nconst lockMs = 900000 /* why */\n"), ["max tries 5", "lock ms 900000"]);
+        assert_eq!(read("const maxAttempts int = 5\nmaxTries := 7\nlockFor := 15 * time.Minute\n"), ["max attempts 5", "max tries 7", "lock for ms 900000"]);
+        assert_eq!(read("const LOCK: Duration = Duration::from_secs(900);\nconst MAX_BYTES: u64 = 5_000u64;\n"), ["lock ms 900000", "max bytes 5000"]);
+        assert_eq!(read("private static final long LOCK_MS = 900_000L;\nDuration TIMEOUT = Duration.ofSeconds(30);\n"), ["lock ms 900000", "timeout ms 30000"]);
+        assert_eq!(read("WINDOW = timedelta(minutes=15)\nLOCK_SECONDS = timedelta(hours=1)\n"), ["window ms 900000", "lock ms 3600000"]);
+        assert_eq!(read("MAX=\"${MAX_TRIES:-5}\"\n"), ["max tries 5"]);
+        assert_eq!(read("client.timeout(std::time::Duration::from_secs(30));\nstd::thread::sleep(std::time::Duration::from_millis(100));\n"), ["timeout ms 30000"]);
+        assert!(read("if (tries == 5) {}\nlet n = 5px;\nlet v = 1.2.3;\nlet total = 5 + x;\n").is_empty());
+    }
+
+    #[test]
+    fn code_that_only_moved_decides_nothing() {
+        let own = "  if (!req.id) return res.status(404).end();\n  const key = process.env.API_KEY;\n  const maxTries = 5;\n  throw new TypeError('no');\n";
+        let (base, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(base.path().join("a.js"), own).unwrap();
+        std::fs::write(base.path().join("b.js"), own).unwrap();
+        // One file wraps it in a loop, the other one has another name.
+        std::fs::write(dir.path().join("a.js"), format!("for (;;) {{\n{}}}\nconst lockMs = 9000;\n", own.replace("  ", "    "))).unwrap();
+        std::fs::write(dir.path().join("c.js"), own).unwrap();
+        let found = facts(base.path(), dir.path());
+        assert_eq!(found.stated.keys().collect::<Vec<_>>(), ["new files", "tests"]);
+        assert_eq!(found.numbers.keys().collect::<Vec<_>>(), ["lock ms"]);
+    }
+
+    #[test]
+    fn knows_a_test_by_its_folder_or_its_class() {
+        assert!(["Tests/AppTests/Login.swift", "App.Tests/Login.cs", "src/LoginTest.java", "a.spec.ts", "tests/x.rs"].iter().all(|path| is_test(path)));
+        assert!(!["src/SpeedTest.tsx", "src/latest.ts", "contest/a.rs", "src/Attestation.java"].iter().any(|path| is_test(path)));
     }
 
     #[test]

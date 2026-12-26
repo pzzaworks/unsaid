@@ -186,7 +186,7 @@ enum Trust {
 
 /// A message, made ready once to be searched for many values.
 #[derive(Default)]
-struct Prose {
+pub struct Prose {
     lower: String,
     /// Without the separators in `5,000`, `5_000` and `5 000`.
     plain: String,
@@ -194,7 +194,7 @@ struct Prose {
 }
 
 impl Prose {
-    fn new(text: &str) -> Self {
+    pub fn new(text: &str) -> Self {
         let lower = text.to_lowercase();
         let mut plain = lower.replace(['_', ','], "");
         // "400 413" can be two numbers, so the text also stays as it was.
@@ -205,6 +205,33 @@ impl Prose {
         let amounts = AMOUNT.captures_iter(&plain).filter_map(|hit| Some((hit[1].parse().ok()?, hit[2].to_owned()))).collect();
         Self { lower, plain, amounts }
     }
+
+    /// Whether this request gives the value, in digits, words or a unit.
+    pub fn answers(&self, pick: &Pick) -> bool {
+        gives(self, pick, Trust::Bare)
+    }
+}
+
+/// What the project settled for this question. `lock = 15 minutes` is about
+/// `lock ms` too.
+fn settlement<'a>(settled: &'a BTreeMap<String, String>, question: &str) -> Option<(&'a str, &'a String)> {
+    let exact = settled.get_key_value(question);
+    let name = facts::unit(question).0;
+    exact.or_else(|| settled.iter().find(|(other, _)| facts::unit(other).0 == name)).map(|(question, answer)| (question.as_str(), answer))
+}
+
+/// Whether a value is what was settled, in whatever words: `5`, `five`,
+/// `900000 (15 minutes)` or `15 minutes`.
+fn keeps(pick: &Pick, question: &str, answer: &str) -> bool {
+    let unit = facts::unit(question).1.filter(|_| question != pick.question && answer.parse::<f64>().is_ok());
+    let prose = Prose::new(&unit.map_or_else(|| answer.to_owned(), |unit| format!("{answer} {unit}")));
+    let wanted = amounts(pick);
+    // A unit in the answer decides: 15 milliseconds are not "15 minutes".
+    let timed = |unit: &str| ["s", "m", "h", "d", "ms", "kb", "mb", "gb", "kib", "mib", "gib"].contains(&unit) || ["sec", "min", "hour", "hr", "day", "milli"].iter().any(|start| unit.starts_with(start));
+    if !wanted.is_empty() && prose.amounts.iter().any(|(_, unit)| timed(unit)) {
+        return prose.amounts.iter().any(|(amount, unit)| wanted.iter().any(|(value, names)| (value - amount).abs() < 1e-9 && names.contains(&unit.as_str())));
+    }
+    pick.answer == answer || prose.answers(pick)
 }
 
 /// Up to `reach` characters on both sides of a place in the text.
@@ -214,9 +241,11 @@ fn around(text: &str, from: usize, to: usize, reach: usize) -> &str {
     &text[start..end]
 }
 
+/// The numbers people write out, each at its own place.
+pub const WORDS: [&str; 13] = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+
 /// Whether prose gives this value, as a digit, a word or an amount with a unit.
 fn gives(prose: &Prose, pick: &Pick, trust: Trust) -> bool {
-    const WORDS: [&str; 13] = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
     const AROUND: usize = 48;
     let plain = &prose.plain;
     let holds = |needle: &str| {
@@ -262,10 +291,16 @@ fn manifests(repo: &Path, cwd: &Path, command: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether a tool's answer held this value under a name with a word in common.
+/// Whether a tool's answer held this value under a name that is about the same.
+/// `max width` and `max tries` share a word and have nothing in common.
 fn shows(found: &[Pick], pick: &Pick) -> bool {
+    const MEASURES: [&str; 20] =
+        ["max", "min", "maximum", "minimum", "limit", "default", "size", "count", "number", "total", "value", "ms", "seconds", "minutes", "hours", "days", "bytes", "kb", "mb", "gb"];
     let words: HashSet<&str> = pick.question.split(' ').collect();
-    found.iter().any(|other| other.answer == pick.answer && other.question.split(' ').any(|word| words.contains(word)))
+    found.iter().filter(|other| other.answer == pick.answer).any(|other| {
+        let theirs: HashSet<&str> = other.question.split(' ').collect();
+        theirs.intersection(&words).any(|word| !MEASURES.contains(word)) || theirs.is_subset(&words) || words.is_subset(&theirs)
+    })
 }
 
 /// `path` as seen from the repository root, when it lies inside it.
@@ -319,7 +354,6 @@ fn timeline<'a>(session: &'a Session, side: &'a [Session]) -> Vec<(&'a Session, 
     all.into_iter().map(|(_, own, index, sub)| (own, index, sub)).collect()
 }
 
-/// Everything a piece of code decided, without a line.
 /// Whether an edit stands nowhere but in a Rust test module of its file.
 fn only_in_tests(file: &Path, added: &str) -> bool {
     let added = added.trim();
@@ -328,6 +362,7 @@ fn only_in_tests(file: &Path, added: &str) -> bool {
     part && std::fs::read_to_string(file).is_ok_and(|code| code.contains(added) && !facts::outside_tests(&code).contains(added))
 }
 
+/// Everything a piece of code decided, without a line.
 fn decided(code: &str) -> Vec<(Kind, Pick)> {
     placed(code).into_iter().map(|(kind, pick, _)| (kind, pick)).collect()
 }
@@ -450,11 +485,15 @@ pub fn review(session: &Session, side: &[Session], repo: &Path, given: &[String]
         // Only what the code still says is worth your time.
         let lines: Vec<usize> = standing.iter().filter(|(other, own, _)| (*other, own) == (kind, &pick)).map(|(_, _, line)| *line).collect();
         let Some(&line) = lines.first() else { continue };
-        let earlier = settled.get(&facts::question(&pick.question)).filter(|_| kind != Kind::Assumption);
-        if earlier == Some(&pick.answer) {
+        let earlier = if kind == Kind::Value { settlement(settled, &facts::question(&pick.question)) } else { settled.get_key_value(&facts::question(&pick.question)).map(|(question, answer)| (question.as_str(), answer)) };
+        let earlier = earlier.filter(|_| kind != Kind::Assumption);
+        if earlier.is_some_and(|(question, answer)| if kind == Kind::Value { keeps(&pick, question, answer) } else { *answer == pick.answer }) {
             out.told += 1;
             continue;
         }
+        // A value copied from elsewhere in the project can still be another
+        // one than you settled on.
+        let from = if matches!(from, From::Project) && earlier.is_some() { From::Agent { mentioned: false } } else { from };
         match from {
             From::You => out.told += 1,
             From::Project => out.read += 1,
@@ -466,7 +505,7 @@ pub fn review(session: &Session, side: &[Session], repo: &Path, given: &[String]
                     // Zero is where things start, or how they are switched off.
                     let rule = kind != Kind::Value || (pick.answer != "0" && rule(&pick.question));
                     let meaning = if kind == Kind::Value { meaning(&pick) } else { None };
-                    out.choices.push(Choice { kind, meaning, rule, file, line, mentioned, settled: earlier.cloned(), question: pick.question, answer: pick.answer });
+                    out.choices.push(Choice { kind, meaning, rule, file, line, mentioned, settled: earlier.map(|(_, answer)| answer.clone()), question: pick.question, answer: pick.answer });
                 }
             }
         }
@@ -499,12 +538,24 @@ pub fn entry(line: &str) -> Option<(String, String)> {
     (!question.is_empty() && !answer.is_empty()).then_some((question, answer))
 }
 
+/// Adds decisions to the file, each in place of an earlier answer to the same
+/// question. What people wrote around them stays.
 pub fn settle(repo: &Path, new: impl IntoIterator<Item = (String, String)>) -> anyhow::Result<PathBuf> {
-    let mut all = settled(repo)?;
-    all.extend(new);
-    let lines: String = all.iter().map(|(question, answer)| format!("{question} = {answer}\n")).collect();
     let file = repo.join(SETTLED);
-    std::fs::write(&file, format!("# Decisions the code should keep. `unsaid review` reports values that differ.\n{lines}")).with_context(|| format!("cannot write {}", file.display()))?;
+    let mut lines: Vec<String> = match std::fs::read_to_string(&file) {
+        Ok(text) => text.lines().map(str::to_owned).collect(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => vec!["# Decisions the code should keep. `unsaid review` reports values that differ.".to_owned()],
+        Err(error) => return Err(error).with_context(|| format!("cannot read {}", file.display())),
+    };
+    for (question, answer) in new {
+        let line = format!("{question} = {answer}");
+        let same = |line: &String| !line.trim_start().starts_with('#') && entry(line).is_some_and(|(other, _)| other == question);
+        match lines.iter().position(same) {
+            Some(at) => lines[at] = line,
+            None => lines.push(line),
+        }
+    }
+    std::fs::write(&file, lines.join("\n") + "\n").with_context(|| format!("cannot write {}", file.display()))?;
     Ok(file)
 }
 
@@ -562,6 +613,49 @@ mod tests {
         let kinds = || vec![EventKind::User("x".into()), write(CODE)];
         assert!(run(kinds(), CODE, &[("max attempts", "5")]).choices.iter().all(|choice| choice.question != "max attempts"));
         assert_eq!(run(kinds(), CODE, &[("max attempts", "3")]).choices[0].settled.as_deref(), Some("3"));
+    }
+
+    #[test]
+    fn a_settled_answer_may_be_in_any_words() {
+        let lock = pick("lock ms", "900000");
+        for (question, answer) in [("lock ms", "900000 (15 minutes)"), ("lock ms", "15 minutes"), ("lock", "15 minutes"), ("lock minutes", "15"), ("lock ms", "900000")] {
+            assert!(keeps(&lock, question, answer), "{question} = {answer}");
+        }
+        for (question, answer) in [("lock ms", "10 minutes"), ("lock minutes", "900000"), ("lock ms", "5")] {
+            assert!(!keeps(&lock, question, answer), "{question} = {answer}");
+        }
+        assert!(!keeps(&pick("lock ms", "15"), "lock ms", "15 minutes"), "15 milliseconds");
+        assert!(keeps(&pick("max tries", "5"), "max tries", "five") && !keeps(&pick("max tries", "15"), "max tries", "5"));
+        let settled = BTreeMap::from([("lock".to_owned(), "15 minutes".to_owned())]);
+        assert_eq!(settlement(&settled, "lock ms").map(|(question, _)| question), Some("lock"));
+        assert!(settlement(&settled, "lock size").is_none());
+    }
+
+    #[test]
+    fn a_value_copied_from_the_project_is_still_held_to_what_you_settled() {
+        let read = [EventKind::Call { id: "r".into(), name: "Read".into(), input: json!({ "file_path": "old.ts" }) }, EventKind::Result { call: "r".into(), text: "const MAX_ATTEMPTS = 5;".into(), error: false }];
+        let kinds = || [EventKind::User("Add the lockout".into())].into_iter().chain(read.clone()).chain([write(CODE)]).collect::<Vec<_>>();
+        assert!(run(kinds(), CODE, &[]).choices.iter().all(|choice| choice.question != "max attempts"));
+        assert_eq!(run(kinds(), CODE, &[("max attempts", "3")]).choices[0].settled.as_deref(), Some("3"));
+    }
+
+    #[test]
+    fn a_measure_in_common_does_not_make_it_the_projects_value() {
+        let own = pick("description max", "155");
+        assert!(!shows(&[pick("max width", "155")], &own));
+        assert!(!shows(&[pick("description max", "160")], &own));
+        for name in ["description max", "description length", "max"] {
+            assert!(shows(&[pick(name, "155")], &own), "{name}");
+        }
+    }
+
+    #[test]
+    fn settling_leaves_the_rest_of_the_file_alone() {
+        let repo = tempfile::tempdir().unwrap();
+        let file = repo.path().join(SETTLED);
+        std::fs::write(&file, "# Agreed with support\nmaxTries = 5\n\n# Ask legal first\nlock ms = 900000\n").unwrap();
+        settle(repo.path(), [("max tries".to_owned(), "3".to_owned()), ("page size".to_owned(), "20".to_owned())]).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "# Agreed with support\nmax tries = 3\n\n# Ask legal first\nlock ms = 900000\npage size = 20\n");
     }
 
     #[test]

@@ -131,7 +131,7 @@ unsaid ask "Add retries to the client" --agents claude,codex -n 3 --brief
 | `unsaid plan <prompt>` | Asks every agent only for the decisions it would make, without any code |
 | `unsaid compare` | Compares results you already have: folders that started from the same base |
 | `unsaid agents` | Lists the agents it can start |
-| `unsaid init` | Sets it up for your coding agents: a skill for before the work, a stop hook for after it |
+| `unsaid init` | Sets it up for your coding agents: a skill and a start hook for before the work, a stop hook for after it |
 
 Options of `review`:
 
@@ -139,11 +139,11 @@ Options of `review`:
 | --- | --- |
 | `--session` | A session id, or its start. The newest session that wrote code by default |
 | `--all` | Show every value, not only limits, times, sizes and money |
-| `--check` | Exit with 1 when the code differs from a decision in `.unsaid` |
+| `--check` | Exit with 1 when the code differs from a decision in `.unsaid`, and with 2 when it could not look |
 | `--json` | Print JSON |
 | `--markdown` | Print Markdown, for a pull request |
 
-`settle` also takes `"package zod = no"` for a package you do not want, and `"on error = throw"` for a project where no error may be hidden. Commit `.unsaid`, and everyone's sessions are held to it.
+Write an answer the way you would say it: `"lock = 15 minutes"` covers a `LOCK_MS` of `900000` too. `settle` also takes `"package zod = no"` for a package you do not want, and `"on error = throw"` for a project where no error may be hidden. Your own comments in `.unsaid` stay as they are. Commit it, and everyone's sessions are held to it.
 
 ### In a pull request
 
@@ -198,6 +198,8 @@ On one small repository, with Claude Code on Haiku and OpenCode on GLM 5.3 Flash
 
 After the work, a stop hook reads what the agent wrote. If it picked a limit, a time or a package that neither you nor the project gave, and did not tell you, it is sent back once to say so. It also hears when the code differs from what you settled.
 
+What you settled is not only checked afterwards: every session starts by hearing the decisions in `.unsaid`, so the agent does not have to guess them again.
+
 Let your agents do both on their own:
 
 ```bash
@@ -206,7 +208,7 @@ unsaid init --project             # the skill only, for this project
 unsaid init --remove
 ```
 
-The stop hook goes to Claude Code and Codex, if they are installed. The skill is one short file, written to `.claude/skills/unsaid/SKILL.md`, for Claude Code, and to `.agents/skills/unsaid/SKILL.md`, which Codex, OpenCode, Gemini and Copilot read. The skill tells an agent to run `unsaid plan` when a request leaves something consequential open, and to ask you before it writes code. Unsaid never touches a file it did not write, and an agent inside a run cannot start another one.
+The stop hook goes to Claude Code and Codex, if they are installed. The start hook also goes to OpenCode, Gemini, Qwen, Droid, CodeBuddy, Cursor and Copilot. The skill is one short file, written to `.claude/skills/unsaid/SKILL.md`, for Claude Code, and to `.agents/skills/unsaid/SKILL.md`, which Codex, OpenCode, Gemini and Copilot read. The skill tells an agent to run `unsaid plan` when a request leaves something consequential open, and to ask you before it writes code. Unsaid never touches a file it did not write, and an agent inside a run cannot start another one.
 
 ## Supported agents
 
@@ -216,8 +218,8 @@ Tested end to end with twenty of them, Claude Code, Codex and OpenCode included;
 
 ## How it works
 
-1. **Copy.** Each attempt gets its own copy of your last commit, so your working tree stays as it is.
-2. **Run.** Every agent gets the same prompt, as often as you ask with `-n`.
+1. **Copy.** Each attempt gets its own copy of your last commit, so your working tree stays as it is. What you have not committed is not in it, and Unsaid tells you when that is the case.
+2. **Run.** Every agent gets the same prompt, as often as you ask with `-n`, in the folder you are in. An attempt that changed nothing is left out. Whatever an agent started ends with it, and with Ctrl-C.
 3. **Read the decisions.** New files and packages, numbers, status codes, what happens on bad input, tests, and what your probes print.
 4. **Line them up.** One question at a time: where the attempts part, and what they share that your prompt does not say.
 

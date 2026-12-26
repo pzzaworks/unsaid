@@ -89,6 +89,48 @@ fn plans_are_read_from_what_agents_print() {
 }
 
 #[test]
+fn attempts_start_in_the_folder_you_are_in() {
+    let (repo, _) = setup();
+    std::fs::create_dir_all(repo.path().join("web/app")).unwrap();
+    std::fs::write(repo.path().join("web/app/a.js"), "").unwrap();
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-qm", "web"]);
+    git(repo.path(), &["remote", "add", "origin", "https://example.com/a.git"]);
+    let agents = "a=sh -c 'echo \"const maxTries = 3;\" >> a.js' {prompt}";
+    let ask = |folder: &Path| unsaid(&["ask", "x", "-n", "2", "--json", "--probe", "basename $PWD", "--probe", "no-such-program", "--agents", agents]).current_dir(folder).env("GIT_DIR", repo.path().join(".git")).output().unwrap();
+    let output = ask(&repo.path().join("web/app"));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}");
+    assert!(said.contains("`no-such-program` fails in every result"), "{said}");
+    let reading: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let assumed: Vec<(&str, &str)> = reading["assumed"].as_array().unwrap().iter().map(|item| (item["question"].as_str().unwrap(), item["answer"].as_str().unwrap())).collect();
+    assert_eq!(assumed, [("basename $PWD", "app"), ("tests", "none"), ("max tries", "3")]);
+    // With the variables of a git hook around it, the repository keeps its remote.
+    assert_eq!(git(repo.path(), &["remote"]), "origin\n");
+
+    let outside = tempfile::tempdir().unwrap();
+    let output = unsaid(&["ask", "x", "-n", "2", "--agents", agents]).current_dir(outside.path()).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not in a git repository"));
+}
+
+#[test]
+fn stopping_it_stops_every_attempt() {
+    let (repo, scripts) = setup();
+    let agent = |name: &str| format!("{name}=sh -c 'sleep 60 & echo $! > {}; wait' {{prompt}}", scripts.path().join(name).display());
+    let temporary = tempfile::tempdir().unwrap();
+    let mut run = unsaid(&["ask", "x", "--agents", &[agent("one"), agent("two")].join(",")]).current_dir(repo.path()).env("TMPDIR", temporary.path()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let wait = |done: &dyn Fn() -> bool| (0..200).any(|_| done() || { std::thread::sleep(std::time::Duration::from_millis(50)); false });
+    let pid = |name: &str| std::fs::read_to_string(scripts.path().join(name)).unwrap_or_default().trim().to_owned();
+    assert!(wait(&|| !pid("one").is_empty() && !pid("two").is_empty()), "both have started");
+    let signal = |kind: &str, pid: &str| Command::new("kill").args([kind, pid]).stderr(std::process::Stdio::null()).status().unwrap().success();
+    assert!(signal("-INT", &run.id().to_string()));
+    assert_eq!(run.wait().unwrap().code(), Some(130));
+    assert!(wait(&|| !signal("-0", &pid("one")) && !signal("-0", &pid("two"))), "nothing goes on in the background");
+    assert_eq!(std::fs::read_dir(temporary.path()).unwrap().count(), 0, "the copies are gone");
+}
+
+#[test]
 fn an_attempt_cannot_start_another_run() {
     let (repo, scripts) = setup();
     let me = env!("CARGO_BIN_EXE_unsaid");
@@ -110,7 +152,7 @@ fn init_writes_to_home_or_to_the_project() {
     // Only Claude Code is on this machine.
     let bin = tempfile::tempdir().unwrap();
     std::fs::write(bin.path().join("claude"), "").unwrap();
-    let hooked = || std::fs::read_to_string(home.path().join(".claude/settings.json")).is_ok_and(|text| text.contains("gate"));
+    let hooked = || std::fs::read_to_string(home.path().join(".claude/settings.json")).is_ok_and(|text| text.contains("gate") && text.contains("nudge --agent claude"));
     let run = |args: &[&str]| {
         let output = unsaid(args).env("HOME", home.path()).env_remove("CLAUDE_CONFIG_DIR").env_remove("CODEX_HOME").env("PATH", bin.path()).current_dir(repo.path()).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -124,6 +166,25 @@ fn init_writes_to_home_or_to_the_project() {
     run(&["init", "--remove"]);
     assert_eq!((skills(home.path()), skills(repo.path())), (0, 2));
     assert!(!hooked());
+}
+
+#[test]
+fn a_session_starts_with_what_the_project_settled() {
+    let (repo, _) = setup();
+    let start = |agent: &str| {
+        let payload = serde_json::json!({ "hook_event_name": "SessionStart", "cwd": repo.path().join("src") }).to_string();
+        std::fs::create_dir_all(repo.path().join("src")).unwrap();
+        let mut child = unsaid(&["nudge", "--agent", agent]).env_remove("UNSAID_RUN").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), payload.as_bytes()).unwrap();
+        String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+    };
+    assert!(start("claude").is_empty(), "nothing is settled yet");
+    let long = "do this ".repeat(20);
+    std::fs::write(repo.path().join(".unsaid"), format!("# ours\nmax attempts = 5\npackage zod = no\nnote = {long}\n")).unwrap();
+    let said: Value = serde_json::from_str(&start("claude")).unwrap();
+    let said = said["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    assert!(said.contains("- max attempts = 5\n- package zod = no") && !said.contains("do this"), "{said}");
+    assert!(start("opencode").starts_with("This project keeps"));
 }
 
 #[test]

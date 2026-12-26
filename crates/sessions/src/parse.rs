@@ -33,16 +33,12 @@ pub fn text_of(content: &Value) -> String {
     }
 }
 
-/// Every JSON line of a file; broken lines are skipped.
-pub fn records(file: &Path) -> anyhow::Result<Vec<Value>> {
-    let reader = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(file)?);
-    let mut out = Vec::new();
-    for line in reader.split(b'\n') {
-        if let Ok(value) = serde_json::from_slice(&line?) {
-            out.push(value);
-        }
-    }
-    Ok(out)
+/// Every JSON line of a file, one at a time: a long session with pictures in
+/// it takes hundreds of megabytes when it is held whole. Broken lines are
+/// skipped, and a file that can no longer be read ends there.
+pub fn records(file: &Path) -> anyhow::Result<impl Iterator<Item = Value>> {
+    let reader = std::io::BufReader::with_capacity(1 << 18, std::fs::File::open(file)?);
+    Ok(reader.split(b'\n').map_while(Result::ok).filter_map(|line| serde_json::from_slice(&line).ok()))
 }
 
 /// An epoch time, in seconds or milliseconds, as the ISO time others log.
@@ -203,7 +199,7 @@ fn codex_output(output: &Value) -> (String, bool) {
 
 /// Message logs in the common shapes: Gemini CLI, Qwen Code, Pi, Kimi Code,
 /// goose, Crush, and anything that follows the Anthropic or OpenAI layout.
-pub fn messages(agent: &str, file: &Path, records: Vec<Value>) -> Session {
+pub fn messages(agent: &str, file: &Path, records: impl IntoIterator<Item = Value>) -> Session {
     // A record written again under the same id replaces the first copy.
     let mut order: Vec<Value> = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
