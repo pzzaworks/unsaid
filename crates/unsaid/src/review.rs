@@ -183,6 +183,10 @@ pub fn rule(question: &str) -> bool {
         "animation", "avatar", "border", "corner", "dash", "dot", "fade", "font", "glyph", "icon", "label", "line", "logo", "marker", "shadow", "stagger",
         "stroke", "text", "tick", "transition",
     ];
+    // How a number is written, not how much of it is allowed.
+    if question.ends_with("fraction digits") {
+        return false;
+    }
     let words = || question.split(' ');
     let has = |list: &[&str]| words().any(|word| list.contains(&word));
     let looks = has(LOOKS) && !has(&["bytes", "kb", "mb", "gb", "days", "hours", "minutes"]) && !(has(&["text", "label"]) && has(&["length"]));
@@ -207,6 +211,10 @@ fn meaning(pick: &Pick) -> Option<String> {
 
 static AMOUNT: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"(\d+(?:\.\d+)?|\b(?:{})\b)[\s-]*([a-z]+|%)", WORDS.join("|"))).expect("a valid pattern"));
 
+/// "2 4 and 8 seconds": the last number of a row has the unit of them all.
+static ROW: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(\d+(?:\.\d+)?(?:(?:\s*[-–/]\s*|\s+(?:(?:and|or|to|then)\s+)?)\d+(?:\.\d+)?)+)[\s-]*([a-z]+|%)").expect("a valid pattern"));
+static DIGITS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+(?:\.\d+)?").expect("a valid pattern"));
+
 /// The hours in `10:00-18:00` are no amount of anything.
 static CLOCK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d{1,2}:\d{2}(?::\d{2})?\b").expect("a valid pattern"));
 
@@ -226,6 +234,14 @@ fn about(around: &str, question: &str, strict: bool) -> bool {
         &["concurrency", "concurrent", "parallel", "workers", "jobs", "once"],
     ];
     let strict = strict && question.split(' ').any(|own| !MEASURES.contains(&own));
+    // "Four files run at a time": none of these words says it alone.
+    if SAME[3].iter().any(|word| question.split(' ').any(|own| own == *word)) && ["at a time", "at the same time", "side by side"].iter().any(|phrase| around.contains(phrase)) {
+        return true;
+    }
+    // `limit` alone does not say of what, so "100 per second" may be it.
+    if !strict && matches!(question, "limit" | "rate limit") && ["throttle", " per ", " a second", " a minute", " an hour", " a day", "at once", "concurrent"].iter().any(|phrase| around.contains(phrase)) {
+        return true;
+    }
     around.split(|c: char| !c.is_alphanumeric()).filter(|word| word.len() > 1).any(|word| {
         question.split(' ').filter(|own| !(strict && MEASURES.contains(own))).any(|own| {
             let stem = own.len().min(word.len()) >= 4 && own.bytes().zip(word.bytes()).take_while(|(a, b)| a == b).count() >= 4;
@@ -254,6 +270,8 @@ pub struct Prose {
     plain: String,
     /// Numbers with a unit, each with its place in `plain`.
     amounts: Vec<(Amount, std::ops::Range<usize>)>,
+    /// The numbers of a row such as "2, 4 and 8 seconds", which share its unit.
+    rows: Vec<Amount>,
 }
 
 impl Prose {
@@ -266,7 +284,14 @@ impl Prose {
             plain = format!("{plain}\n{joined}");
         }
         let amounts = AMOUNT.captures_iter(&plain).filter_map(|hit| Some((Amount::new(&hit[1], &hit[2])?, hit.get(0)?.range()))).collect();
-        Self { lower, plain, amounts }
+        let rows = ROW.captures_iter(&plain).flat_map(|hit| DIGITS.find_iter(hit.get(1).map_or("", |row| row.as_str())).filter_map(|number| Amount::new(number.as_str(), &hit[2])).collect::<Vec<_>>()).collect();
+        Self { lower, plain, amounts, rows }
+    }
+
+    /// Whether one of a row of numbers is this value.
+    fn lists(&self, pick: &Pick) -> bool {
+        let timed = is_timed(pick);
+        self.rows.iter().any(|amount| amount.is(pick, timed))
     }
 
     /// Whether this request gives the value, in digits, words or a unit.
@@ -276,9 +301,7 @@ impl Prose {
 
     /// The places where the text has the value as an amount with a unit.
     fn names(&self, pick: &Pick) -> impl Iterator<Item = std::ops::Range<usize>> {
-        // "Wait 3 seconds" is no number of retries.
-        let counts = pick.question.ends_with("ries") || pick.question.ends_with("attempts") || pick.question.ends_with("count");
-        let timed = !counts && pick.question.split(' ').any(|word| limits(word) || measures(word));
+        let timed = is_timed(pick);
         self.amounts.iter().filter(move |(amount, _)| amount.is(pick, timed)).map(|(_, place)| place.clone())
     }
 
@@ -291,6 +314,12 @@ impl Prose {
             places
         })
     }
+}
+
+/// Whether a value may be a time or a size: "wait 3 seconds" is no number of retries.
+fn is_timed(pick: &Pick) -> bool {
+    let counts = pick.question.ends_with("ries") || pick.question.ends_with("attempts") || pick.question.ends_with("count");
+    !counts && pick.question.split(' ').any(|word| limits(word) || measures(word))
 }
 
 /// Up to `reach` characters on both sides of a place in the text.
@@ -356,7 +385,7 @@ fn wants(prose: &Prose, package: &str) -> bool {
 fn mentions(prose: &Prose, kind: Kind, pick: &Pick) -> bool {
     let any = |words: &[&str]| words.iter().any(|word| prose.lower.contains(word));
     match kind {
-        Kind::Value => gives(prose, pick, Trust::Near),
+        Kind::Value => gives(prose, pick, Trust::Near) || prose.lists(pick),
         Kind::Package => said(&prose.lower, package(pick)),
         Kind::Failure => any(&["error", "fail", "exception"]) && any(&["ignor", "swallow", "silent", "suppress", "fall back", "falls back", "returns null", "returns none", "returns false"]),
         Kind::Assumption => any(&["assum"]),
@@ -1121,6 +1150,25 @@ fn unnumbered(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn how_a_number_is_written_is_no_rule() {
+        assert!(!rule("maximum fraction digits") && !rule("minimum fraction digits") && rule("max digits"));
+    }
+
+    #[test]
+    fn a_value_is_recognised_however_the_agent_words_it() {
+        let told = |text: &str, question: &str, answer: &str| mentions(&Prose::new(text), Kind::Value, &Pick { question: question.into(), answer: answer.into() });
+        assert!(told("It makes 5 attempts, waiting up to 2, 4, 8 and 16 seconds.", "delay", "2000"), "a row shares its unit");
+        assert!(told("Waits 1-3 minutes between polls.", "poll interval ms", "60000"));
+        assert!(!told("It makes 5 attempts, waiting up to 2, 4, 8 and 16 seconds.", "delay", "3000"));
+        assert!(!told("It waits 2, 4 or 8 seconds.", "max retries", "2"), "a time is no number of retries");
+        assert!(told("**Up to 20 files:** four files run at a time, with progress for each.", "concurrency", "4"));
+        assert!(!told("The four files are read. One runs at a time.", "max turns", "4"));
+        assert!(told("A shared throttle of 600 a minute covers all customers.", "limit", "600"));
+        assert!(told("Each customer gets 5 steps at once.", "limit", "5"));
+        assert!(!told("There are 5 typed events.", "limit", "5"));
+    }
     use agent_sessions::Event;
     use serde_json::json;
 

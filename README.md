@@ -292,30 +292,17 @@ Claude Code with Opus 5.6 added a lockout, a password reset and a session cookie
 
 The decisions differ from the common values on purpose, because that is when it matters: a strong model picks sensible numbers, just not yours. Full write-up: [House rules](https://unsaid.pzza.works/research/house-rules).
 
-And when nothing is settled, attempts differ. Claude Code with Haiku and OpenCode with GLM 5.3 Flash each got the same login lockout prompt four times. All eight servers worked, and then we attacked them:
+And when nothing is settled, you should at least hear what it chose. In two tasks that leave many limits open, Opus 5.6 kept some to itself in every session. The stop hook has it name them:
 
-| One password tried on many accounts | Attempts |
-| --- | --- |
-| Never stopped | 3 of 8 |
-| Stopped after 20 accounts | 1 of 8 |
-| Stopped after 50 accounts | 3 of 8 |
-| Stopped after 100 accounts | 1 of 8 |
+| | Without | With |
+| --- | --- | --- |
+| Limits you never heard of | 19 of 45 | 0 of 37 |
+| Sessions with one or more | 8 of 8 | 0 of 6 |
+| Seconds for a session | 119 | 114 |
 
-Both agents were on both sides. All eight also locked an account after 5 wrong passwords for 15 minutes, and none wrote a test, though the prompt says none of this.
+In four other tasks, with fewer limits to choose, it kept back one of 19. Full write-up: [It mostly tells you](https://unsaid.pzza.works/research/already-told).
 
-These are two prompts and a few attempts each: do not read rates into it, or a ranking of agents. Full write-up: [The part you left out](https://unsaid.pzza.works/research/left-out).
-
-Claude Code with Haiku also got six feature requests in open-source repositories, six times each. Its code held 39 numbers that nobody had asked for:
-
-| Where the agent told you about a number | Numbers |
-| --- | --- |
-| Named in its closing message | 32 of 39 |
-| Only in a code example | 5 of 39 |
-| Nowhere | 2 of 39 |
-
-The closing message says most of it, and the stop hook adds what it left out: replayed over these 36 runs, it speaks once, about a default the agent had not mentioned. Full write-up: [It mostly tells you](https://unsaid.pzza.works/research/already-told).
-
-The numbers were nearly the same in every run, but the behaviour was not. Of six body parsers from one prompt, three refused a body that is not JSON, and three dropped a `__proto__` key. Full write-up: [Same numbers, different code](https://unsaid.pzza.works/research/same-numbers).
+The same model also differs from itself. Four Opus 5.6 sessions with one of these prompts part on 13 questions in `unsaid compare`: how many files at once, how many attempts, how long an upload is kept. And two attempts with the same numbers can still behave differently: [Same numbers, different code](https://unsaid.pzza.works/research/same-numbers) and [The part you left out](https://unsaid.pzza.works/research/left-out).
 
 ## When to use it
 
