@@ -101,18 +101,27 @@ impl Log {
 pub fn claude(file: &Path) -> anyhow::Result<Session> {
     let mut log = Log::new();
     let (mut sidechain, mut conversation) = (false, None);
+    let mut places: HashMap<String, usize> = HashMap::new();
     for record in records(file)? {
         if let Some(cwd) = str_of(&record, &["cwd"]) {
             log.cwd = Some(cwd.into());
         }
         log.at = str_of(&record, &["timestamp"]).map(str::to_owned);
+        if let Some(id) = str_of(&record, &["uuid"]) {
+            places.entry(id.to_owned()).or_insert(log.events.len());
+        }
         if record["isSidechain"] == true {
             sidechain = true;
             conversation = conversation.or_else(|| str_of(&record, &["sessionId"]).map(str::to_owned));
         }
         let content = &record["message"]["content"];
         match record["type"].as_str() {
-            Some("system") if record["subtype"] == "compact_boundary" => log.push(EventKind::Compaction),
+            Some("system") if record["subtype"] == "compact_boundary" => {
+                // The last messages stay in the context word for word.
+                let kept = record["compactMetadata"]["preservedMessages"]["uuids"].as_array().into_iter().flatten();
+                let first = kept.filter_map(|id| places.get(id.as_str()?)).min().copied().unwrap_or(log.events.len());
+                log.push(EventKind::Compaction { kept: log.events.len() - first });
+            }
             Some("user") => {
                 for part in content.as_array().into_iter().flatten() {
                     if part["type"] == "tool_result" {
@@ -199,7 +208,7 @@ pub fn codex(file: &Path) -> anyhow::Result<Session> {
                 let parent = str_of(payload, &["parent_thread_id"]).or_else(|| payload["source"]["subagent"]["thread_spawn"]["parent_thread_id"].as_str());
                 conversation = conversation.or_else(|| parent.or_else(|| str_of(payload, &["id"])).map(str::to_owned));
             }
-            Some("compacted") => log.push(EventKind::Compaction),
+            Some("compacted") => log.push(EventKind::Compaction { kept: 0 }),
             Some("response_item") => match payload["type"].as_str() {
                 Some("message") if payload["role"] == "assistant" => log.push(EventKind::Agent(text_of(&payload["content"]))),
                 Some("message") => log.push(codex_words(&payload["role"], text_of(&payload["content"]))),
@@ -260,7 +269,7 @@ pub fn messages(agent: &str, file: &Path, records: impl IntoIterator<Item = Valu
         }
         log.at = str_of(record, &["timestamp"]).map(str::to_owned);
         if matches!(record["type"].as_str(), Some("compaction" | "compacted" | "branch_summary")) {
-            log.push(EventKind::Compaction);
+            log.push(EventKind::Compaction { kept: 0 });
             continue;
         }
         let message = if record["message"].is_object() { &record["message"] } else { record };
@@ -434,7 +443,7 @@ pub fn opencode(agent: &str, file: &Path, id: &str, cwd: Option<PathBuf>) -> any
         log.at = at.map(iso);
         let user = role.as_deref() == Some("user");
         if role.as_deref() == Some("compaction") {
-            log.push(EventKind::Compaction);
+            log.push(EventKind::Compaction { kept: 0 });
             continue;
         }
         let Some(part) = part.and_then(|data| serde_json::from_str::<Value>(&data).ok()) else {
@@ -447,7 +456,7 @@ pub fn opencode(agent: &str, file: &Path, id: &str, cwd: Option<PathBuf>) -> any
         match part["type"].as_str() {
             Some("text") if user => log.push(EventKind::User(text_of(&part))),
             Some("text") => log.push(EventKind::Agent(text_of(&part))),
-            Some("compaction") => log.push(EventKind::Compaction),
+            Some("compaction") => log.push(EventKind::Compaction { kept: 0 }),
             Some("tool") => {
                 let state = &part["state"];
                 let id = str_of(&part, &["callID", "id"]);
@@ -499,7 +508,7 @@ pub fn kimi(file: &Path) -> anyhow::Result<Session> {
             Some("context.append_message") if message["role"] == "user" && message["origin"]["kind"] == "user" => {
                 log.push(EventKind::User(text_of(&message["content"])));
             }
-            Some("context.apply_compaction") => log.push(EventKind::Compaction),
+            Some("context.apply_compaction") => log.push(EventKind::Compaction { kept: 0 }),
             Some("context.append_loop_event") => match event["type"].as_str() {
                 Some("tool.call") => log.call(event["toolCallId"].as_str(), event["name"].as_str().unwrap_or_default(), &event["args"]),
                 Some("tool.result") => log.answer(event["toolCallId"].as_str(), text_of(&event["result"]["output"]), event["result"]["isError"] == true),
@@ -562,7 +571,7 @@ pub fn codebuddy(file: &Path) -> anyhow::Result<Session> {
         log.at = record["timestamp"].as_i64().map(iso);
         let call = record["callId"].as_str();
         match record["type"].as_str() {
-            Some("message") if record["providerData"]["isCompacted"] == true => log.push(EventKind::Compaction),
+            Some("message") if record["providerData"]["isCompacted"] == true => log.push(EventKind::Compaction { kept: 0 }),
             Some("message") if record["role"] == "user" => log.push(EventKind::User(text_of(&record["content"]))),
             Some("message") if record["role"] == "assistant" => log.push(EventKind::Agent(text_of(&record["content"]))),
             Some("function_call") => log.call(call, record["name"].as_str().unwrap_or_default(), &record["arguments"]),
@@ -648,7 +657,7 @@ pub fn captured(file: &Path) -> anyhow::Result<Session> {
         match record["role"].as_str() {
             Some("user") => log.push(EventKind::User(text)),
             Some("agent") => log.push(EventKind::Agent(text)),
-            Some("compaction") => log.push(EventKind::Compaction),
+            Some("compaction") => log.push(EventKind::Compaction { kept: 0 }),
             Some("tool") => {
                 log.call(None, record["name"].as_str().unwrap_or_default(), &record["input"]);
                 log.answer(None, text, record["error"] == true);
@@ -677,7 +686,7 @@ mod tests {
             EventKind::Agent(text) => format!("agent:{text}"),
             EventKind::Call { name, .. } => format!("call:{name}"),
             EventKind::Result { text, error, .. } => format!("result:{text}:{error}"),
-            EventKind::Compaction => "compaction".into(),
+            EventKind::Compaction { .. } => "compaction".into(),
         };
         session.events.iter().map(short).collect()
     }
@@ -717,6 +726,17 @@ mod tests {
         let session = claude(file.path()).unwrap();
         assert_eq!(kinds(&session), ["user:go", "agent:ok", "call:Read", "result:File does not exist.:true", "compaction"]);
         assert_eq!(session.result_of(2), Some(("File does not exist.", true)));
+    }
+
+    #[test]
+    fn a_compaction_knows_how_much_it_kept() {
+        let says = |id: &str| json!({"type":"assistant","uuid":id,"message":{"content":[{"type":"text","text":id}]}});
+        let boundary = |kept: &[&str]| json!({"type":"system","subtype":"compact_boundary","compactMetadata":{"preservedMessages":{"uuids":kept}}});
+        let file = write(&[says("a"), says("b"), says("c"), boundary(&["b", "c"]), says("d"), boundary(&["c", "d"]), says("e"), boundary(&["gone"])]);
+        let session = claude(file.path()).unwrap();
+        let kept: Vec<usize> = session.events.iter().filter_map(|event| if let EventKind::Compaction { kept } = event.kind { Some(kept) } else { None }).collect();
+        // The first boundary itself lies between the messages the second one kept.
+        assert_eq!(kept, [2, 3, 0]);
     }
 
     #[test]

@@ -42,8 +42,9 @@ pub enum EventKind {
         text: String,
         error: bool,
     },
-    /// The context was summarized here. What came before is no longer verbatim.
-    Compaction,
+    /// The context was summarized here. Only the last `kept` events before it
+    /// are still there word for word.
+    Compaction { kept: usize },
 }
 
 impl Session {

@@ -844,7 +844,7 @@ pub fn trace(session: &Session, side: &[Session], projects: &mut Projects) -> Ve
                 traces(&mut out).for_each(|((_, kind, pick), found)| found.mentioned |= mentions(&prose, *kind, pick));
                 closing = Some(prose);
             }
-            EventKind::User(_) | EventKind::Notice(_) | EventKind::Agent(_) | EventKind::Compaction => {}
+            EventKind::User(_) | EventKind::Notice(_) | EventKind::Agent(_) | EventKind::Compaction { .. } => {}
             EventKind::Call { id, name, input } => {
                 tools.insert(id, name);
                 if !sub {
