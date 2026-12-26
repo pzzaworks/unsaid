@@ -282,7 +282,17 @@ Your messages are what you typed, also while the agent was working, what you cho
 
 ## Results
 
-Claude Code with Haiku and OpenCode with GLM 5.3 Flash each got the same login lockout prompt four times. All eight servers worked, and then we attacked them:
+Claude Code with Opus 5.6 added a lockout, a password reset and a session cookie to a small login server, eight times each without Unsaid and eight times each with five decisions in `.unsaid`. We started all 48 servers and tried them:
+
+| | Without | With |
+| --- | --- | --- |
+| Decisions kept | 0 of 40 | 40 of 40 |
+| Resets that take a password of one letter | 6 of 8 | 0 of 8 |
+| Seconds for a session | 27 | 25 |
+
+The decisions differ from the common values on purpose, because that is when it matters: a strong model picks sensible numbers, just not yours. Full write-up: [House rules](https://unsaid.pzza.works/research/house-rules).
+
+And when nothing is settled, attempts differ. Claude Code with Haiku and OpenCode with GLM 5.3 Flash each got the same login lockout prompt four times. All eight servers worked, and then we attacked them:
 
 | One password tried on many accounts | Attempts |
 | --- | --- |
@@ -303,7 +313,7 @@ Claude Code with Haiku also got six feature requests in open-source repositories
 | Only in a code example | 5 of 39 |
 | Nowhere | 2 of 39 |
 
-So for small requests the closing message already says most of it, and the stop hook stays silent: replayed over these 36 runs, it speaks once, about a default the agent had not mentioned. Full write-up: [It mostly tells you](https://unsaid.pzza.works/research/already-told).
+The closing message says most of it, and the stop hook adds what it left out: replayed over these 36 runs, it speaks once, about a default the agent had not mentioned. Full write-up: [It mostly tells you](https://unsaid.pzza.works/research/already-told).
 
 The numbers were nearly the same in every run, but the behaviour was not. Of six body parsers from one prompt, three refused a body that is not JSON, and three dropped a `__proto__` key. Full write-up: [Same numbers, different code](https://unsaid.pzza.works/research/same-numbers).
 
@@ -316,7 +326,7 @@ Use Unsaid before a prompt that matters: one you will reuse, hand to somebody el
 ## Documentation
 
 - [Guide](https://unsaid.pzza.works/guide): every command, and the settings for each agent
-- [The part you left out](https://unsaid.pzza.works/research/left-out): the experiment behind the results
+- [House rules](https://unsaid.pzza.works/research/house-rules) and [The part you left out](https://unsaid.pzza.works/research/left-out): the experiments behind the results
 
 ## Development
 
