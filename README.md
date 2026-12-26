@@ -2,7 +2,7 @@
   <a href="https://unsaid.pzza.works"><img src="https://unsaid.pzza.works/banner.webp" alt="Unsaid - a login lockout prompt, and what it never said: after 5 tries, for 15 minutes" width="100%" /></a>
 </p>
 
-<h3 align="center">Find the decisions your prompt left open.</h3>
+<h3 align="center">Say it once. Every session knows it.</h3>
 
 <p align="center">
   <a href="https://crates.io/crates/unsaid"><img src="https://img.shields.io/crates/v/unsaid.svg" alt="Crates.io" /></a>
@@ -13,7 +13,17 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT" /></a>
 </p>
 
-Unsaid is a Rust command line tool that shows what a coding agent decided for you. It reads the session you just had and lists the limits, packages and hidden errors you never asked for. Or it gives one prompt to several agents and shows where they differ.
+Unsaid is a Rust command line tool that carries what you told one coding agent session into every later one, word for word. You keep no file and repeat nothing. And what an agent decides that you never said, it has to tell you.
+
+```text
+$ unsaid said reset links
+- 2026-12-26: Rename `known` to `stored` in server.mjs. Our reset links always die after 20 minutes, keep that in mind for when we get there.
+- 2026-12-26: Run node --check on server.mjs and tell me if it passes. Oh, and 20 minutes turned out too short for the reset links, it is 45 now.
+```
+
+Real output, from the [ten sessions experiment](#results). Both rules were said in passing, in requests about something else. Later sessions built the password reset with 45 minutes, every time.
+
+What the agent chose without you looks like this:
 
 ```text
 $ unsaid review
@@ -58,12 +68,17 @@ Real output, shortened, from the [login experiment](#results). The prompt asked 
 
 ## Why Unsaid
 
-Run a prompt once and you get one answer, with every open question already settled for you. The next run may settle them another way. `unsaid review` tells you which ones the agent settled, from the session itself, at no extra cost.
+You tell an agent that support wants a lockout after 3 wrong passwords. A week later another session builds the login, picks 5, and nobody notices. What you said is still on your disk, in the log of the first session. The next one never reads it.
 
-Run the prompt several times and the answers show which questions those were. You decide them, add them to the prompt, and the next run is yours.
+Unsaid reads it. Every new session starts with what you typed in the earlier ones of the same project, newest last, so a rule that you changed counts as you changed it.
+
+Some things you never said to anyone. An agent settles those alone, and the next run may settle them another way. `unsaid review` names them from the session itself, and `unsaid ask` shows which questions your prompt left open.
 
 ## Features
 
+- **Remembers what you said.** After `unsaid init`, every session and subagent starts with your own words from earlier sessions. Rules that sound lasting come first, and what does not fit is found with `unsaid said <words>`.
+- **Nothing to maintain.** It reads the logs your agents keep anyway. `unsaid said --forget <words>` takes something back.
+- **Your words only.** What an agent claims you said does not count. Pasted text and code are left out, and so is what looks like a password or a key.
 - **After the work.** `unsaid review` reads a finished session and separates what you said, what the project already had and what the agent decided alone: limits, times, sizes, new packages, hidden errors and written assumptions. Subagents included.
 - **The whole change.** `unsaid review --since main` reads what git says changed, and also lists what no session explains.
 - **Without asking.** A stop hook has Claude Code and Codex name those values before they finish.
@@ -108,6 +123,8 @@ The crate is on [crates.io](https://crates.io/crates/unsaid).
 In a repository with at least one commit:
 
 ```bash
+unsaid init                       # every session hears what you said before
+unsaid said                       # read what they hear
 unsaid review                     # what the last session decided for you
 unsaid review --since main        # what was decided in the whole branch
 unsaid settle "max retries = 5"   # keep your own answer
@@ -130,13 +147,27 @@ unsaid ask "Add retries to the client" --agents claude,codex -n 3 --brief
 
 | Command | What it does |
 | --- | --- |
+| `unsaid said [words]` | Shows what you said in earlier sessions of this project, or only what holds these words. `--forget` stops telling agents those messages |
 | `unsaid review` | Reads a session that already ran and lists what the agent decided and you never said |
 | `unsaid settle <decision>...` | Keeps decisions in `.unsaid`, such as `"max retries = 5"` |
 | `unsaid ask <prompt>` | Runs the prompt with every agent and compares the results |
 | `unsaid plan <prompt>` | Asks every agent only for the decisions it would make, without any code |
 | `unsaid compare` | Compares results you already have: folders that started from the same base |
 | `unsaid agents` | Lists the agents it can start |
-| `unsaid init` | Sets it up for your coding agents: a skill and a start hook for before the work, a stop hook for after it |
+| `unsaid init` | Sets it up for your coding agents: a start hook that tells them what you said, a stop hook that has them tell you what they chose, and a skill |
+
+### What you said
+
+`unsaid said` reads every session that your agents have on disk for this project, its other worktrees included. A session started in a folder above counts for what it did here.
+
+The start of a session has room for about 9,000 characters. Messages that sound lasting go first: those with a number or with words such as "always", "never" and "from now on", in several languages. The rest is filled with the newest ones, and a long message is shortened. The agent is told how to look up the others.
+
+Your words stay on your machine and go only to the agent you start. Messages that hold something like a key, a token or a password lose that part. This works by pattern, so read `unsaid said` once before you share a machine or a recording.
+
+```bash
+unsaid said "reset links"            # what did I say about them?
+unsaid said --forget "20 minutes"    # do not tell this to agents any more
+```
 
 Options of `review`:
 
@@ -251,7 +282,7 @@ On one small repository, with Claude Code on Haiku and OpenCode on GLM 5.3 Flash
 
 After the work, a stop hook reads what the agent wrote. If it picked a limit, a time or a package that neither you nor the project gave, and did not tell you, it is sent back once to say so. It also hears when the code differs from what you settled, unless you asked for that very value. Once the agent has told you and you wrote again, it is not brought up a second time. Each file is held to the `.unsaid` of the repository it lies in, wherever the agent was started. A repository outside that folder counts only if it keeps decisions, or is another working tree of the same one.
 
-What you settled is not only checked afterwards: every session starts by hearing the decisions in `.unsaid`, so the agent does not have to guess them again. It is asked to keep your new answers with `unsaid settle`. Started in a folder with repositories directly in it, the agent hears which of them keep decisions, and reads the file before it writes there.
+Every session starts with what you said in earlier ones. If you want a rule checked as well, or shared with others, settle it: the decisions in `.unsaid` are told at the start too, and the code is held to them afterwards. It is asked to keep your new answers with `unsaid settle`. Started in a folder with repositories directly in it, the agent hears which of them keep decisions, and reads the file before it writes there.
 
 Let your agents do both on their own:
 
@@ -261,7 +292,7 @@ unsaid init --project             # the skill only, for this project
 unsaid init --remove
 ```
 
-The stop hook goes to Claude Code and Codex, if they are installed. The start hook also goes to OpenCode, Gemini, Qwen, Droid, CodeBuddy, Cursor and Copilot. The skill is one short file, written to `.claude/skills/unsaid/SKILL.md`, for Claude Code, and to `.agents/skills/unsaid/SKILL.md`, which Codex, OpenCode, Gemini and Copilot read. The skill tells an agent to run `unsaid plan` when a request leaves something consequential open, and to ask you before it writes code. Unsaid never touches a file it did not write, and an agent inside a run cannot start another one.
+The stop hook goes to Claude Code and Codex, if they are installed. Run `init` again after an update from 0.4.2 or older, so that subagents hear it too. The start hook also goes to OpenCode, Gemini, Qwen, Droid, CodeBuddy, Cursor and Copilot. The skill is one short file, written to `.claude/skills/unsaid/SKILL.md`, for Claude Code, and to `.agents/skills/unsaid/SKILL.md`, which Codex, OpenCode, Gemini and Copilot read. The skill tells an agent to run `unsaid plan` when a request leaves something consequential open, and to ask you before it writes code. Unsaid never touches a file it did not write, and an agent inside a run cannot start another one.
 
 ## Supported agents
 
@@ -282,7 +313,17 @@ Your messages are what you typed, also while the agent was working, what you cho
 
 ## Results
 
-Claude Code with Opus 5.6 added a lockout, a password reset and a session cookie to a small login server, eight times each without Unsaid and eight times each with five decisions in `.unsaid`. We started all 48 servers and tried them:
+Ten short sessions with Opus 5.6 on a small login server. In most of them we dropped a rule on the way, while asking for something else: 14 characters for a password, 3 tries and then 10 minutes, 45 minutes for a reset link after it had been 20. Then new sessions built four features, three times each, and we started every server and tried the rules:
+
+| | Without | With Unsaid |
+| --- | --- | --- |
+| Rules kept | 3 of 42 | 42 of 42 |
+| Rules kept, with Claude Code's own memory on | 30 of 42 | 42 of 42 |
+| Seconds for a session, memory on | 29 | 29 |
+
+Its own memory saves what it takes for important. It did not save the lockout, which was said in a question about something else, so all three lockouts came out with other numbers. Unsaid does not choose: it repeats what you typed.
+
+Rules can also be written down. Claude Code with Opus 5.6 added a lockout, a password reset and a session cookie to a small login server, eight times each without Unsaid and eight times each with five decisions in `.unsaid`. We started all 48 servers and tried them:
 
 | | Without | With |
 | --- | --- | --- |

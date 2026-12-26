@@ -36,7 +36,7 @@ use settled::{Rule, Settled};
 use split::{Attempt, Decision, Nature, Reading};
 
 #[derive(Parser)]
-#[command(version, about = "Shows what coding agents decided for you")]
+#[command(version, about = "Tells agents what you said before, and tells you what they decided alone")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
