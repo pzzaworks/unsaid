@@ -82,7 +82,7 @@ impl Request {
             return None;
         }
         // A word in many texts says what the project is about, not what this request is.
-        let common = (before.len() / 12).max(3);
+        let common = (before.len() / 12).max(6);
         let of = |word: &String| before.iter().filter(|words| words.contains(word)).count();
         let value = |count: usize| (before.len() as f64 / count as f64).ln().max(0.5);
         let words = asked.into_iter().map(|word| (of(&word), word)).filter(|(count, _)| (1..=common).contains(count)).map(|(count, word)| (word, value(count)));
