@@ -155,6 +155,21 @@ When work was committed after the session, the review says so: `session of 2026-
 
 `review` alone reads one session. `review --since main` starts from git instead: the commits since then, what is not committed yet, and new files. It lists the limits, packages and hidden errors in them. Those that a session wrote stay where they always are. The rest come under "In the change, and no session explains it": a script, another machine or a person put them there. Code that only moved is not new.
 
+A long list is cut to what matters most, with a little of every file. The last line of it says where the rest is, and `--all` shows everything:
+
+```text
+  and 109 more values: 38 in server/lib, 15 in src/terminal, 12 in src-tauri/src, 44 elsewhere
+```
+
+### What does not count
+
+Tests, fixtures, text and comments decide nothing. Neither does a file that a tool made: one that says in its first lines that it is generated and not to be edited, a bundle, minified code, a `generated` folder, and `vendor` or `third_party` at the top of the project. `review` names the files it left out for that reason. `.gitattributes` has the last word, as it does on GitHub:
+
+```text
+src/schema.ts linguist-generated
+src/limits.ts linguist-generated=false
+```
+
 ### Keep an answer
 
 Write an answer the way you would say it: `"lock window = 15 minutes"` covers a `LOCK_WINDOW_MS` of `900000` too. `2 weeks`, `1.5 hours`, `20%`, `8k` and `10 MB` are understood as well. `at most 5`, `at least 3` and `3-5` leave room. The first amount counts, and what follows ` # ` is a note.
@@ -169,7 +184,7 @@ Write an answer the way you would say it: `"lock window = 15 minutes"` covers a 
 
 A path is read as in `.gitignore`. It has a slash or a dot in it, or, behind `in`, is the name of a file or folder that is there. The line that names the nearest place counts. Any other line, such as `region = eu` or `max retries = not 3`, is told to the agents and not checked, and `settle` says so. Your own comments in `.unsaid` stay as they are. Commit it, and everyone's sessions are held to it.
 
-`unsaid review --check` compares the code as it stands with these lines. It needs no session, so it also works in a release script or on a machine without logs. Tests, fixtures, text, comments and what git ignores do not count.
+`unsaid review --check` compares the code as it stands with these lines. It needs no session, so it also works in a release script or on a machine without logs. What git ignores and [what does not count](#what-does-not-count) is left out.
 
 Packages are looked up in `package.json`, `Cargo.toml`, `pyproject.toml`, `requirements.txt`, `Pipfile`, `go.mod`, `Gemfile` and `composer.json`. In a project that has only another list, such as a `pom.xml`, the line is not counted as kept.
 

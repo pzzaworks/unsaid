@@ -19,6 +19,22 @@ pub struct Source {
     pub cwd: Option<PathBuf>,
 }
 
+impl Source {
+    /// Whether it lies among the logs of the subagents of another conversation.
+    pub fn is_helper(&self) -> bool {
+        self.agent == "claude" && self.file.components().any(|part| part.as_os_str() == "subagents")
+    }
+
+    /// The latest moment it can tell of. A database holds many conversations,
+    /// and part of it may lie in a file of its own, so its time says nothing.
+    fn last(&self) -> Option<String> {
+        let changed = self.file.metadata().ok().filter(|_| self.id.is_none())?.modified().ok()?;
+        let since = changed.duration_since(std::time::UNIX_EPOCH).ok()?;
+        // Logs may round up to the next second.
+        Some(parse::iso(i64::try_from(since.as_millis()).ok()? + 1000))
+    }
+}
+
 fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
 }
@@ -202,7 +218,12 @@ fn project_root(file: &Path) -> Option<PathBuf> {
 /// dropping each session as soon as it was looked at. Unreadable transcripts
 /// are counted.
 pub fn map_sessions<T: Send>(roots: &[impl AsRef<Path> + Sync], map: impl Fn(&Session) -> Option<T> + Sync) -> (Vec<T>, usize) {
-    let results: Vec<Result<Option<T>, ()>> = discover(roots)
+    map_sources(&discover(roots), roots, map)
+}
+
+/// The same for transcripts that were found already.
+pub fn map_sources<T: Send>(sources: &[Source], roots: &[impl AsRef<Path> + Sync], map: impl Fn(&Session) -> Option<T> + Sync) -> (Vec<T>, usize) {
+    let results: Vec<Result<Option<T>, ()>> = sources
         .par_iter()
         .map(|source| {
             let session = load(source).map_err(|_| ())?;
@@ -212,6 +233,28 @@ pub fn map_sessions<T: Send>(roots: &[impl AsRef<Path> + Sync], map: impl Fn(&Se
         .collect();
     let failed = results.iter().filter(|result| result.is_err()).count();
     (results.into_iter().filter_map(Result::ok).flatten().collect(), failed)
+}
+
+/// What `map` makes of the session that it dates the latest. Reading starts
+/// with the file that changed last, and ends where no other can tell of
+/// anything later.
+pub fn latest<T: Send>(mut sources: Vec<Source>, roots: &[impl AsRef<Path> + Sync], map: impl Fn(&Session) -> Option<(Option<String>, T)> + Sync) -> Option<T> {
+    // The first few often suffice. The longer it takes, the older is what is
+    // wanted, and the more reading side by side gains over stopping early.
+    let mut some = 4;
+    sources.sort_by_cached_key(|source| std::cmp::Reverse(source.last().map_or((true, String::new()), |at| (false, at))));
+    let mut best: Option<(Option<String>, T)> = None;
+    let mut left = sources.as_slice();
+    while let Some(youngest) = left.first() {
+        let done = best.as_ref().and_then(|(at, _)| at.as_ref()).is_some_and(|at| youngest.last().is_some_and(|last| last < *at));
+        if done {
+            break;
+        }
+        let (next, older) = left.split_at(left.len().min(some));
+        (left, some) = (older, some * 2);
+        best = map_sources(next, roots, &map).0.into_iter().chain(best).max_by(|(a, _), (b, _)| a.cmp(b));
+    }
+    best.map(|(_, found)| found)
 }
 
 #[cfg(test)]
@@ -230,6 +273,34 @@ mod tests {
         found.sort();
         assert_eq!(found, own);
         assert!(helpers(&folder.path().join("two.jsonl")).is_empty());
+    }
+
+    #[test]
+    fn the_latest_session_is_found_without_reading_the_older_ones() {
+        let folder = tempfile::tempdir().unwrap();
+        let log = |name: &str, day: u64, broken: bool| {
+            let file = folder.path().join(format!("{name}.jsonl"));
+            let at = format!("2026-01-{day:02}T10:00:00.000Z");
+            std::fs::write(&file, format!("{{\"type\":\"user\",\"cwd\":\"/shop\",\"timestamp\":\"{at}\",\"message\":{{\"content\":\"hi\"}}}}\n")).unwrap();
+            let days = if broken { 20_454 + 40 } else { 20_454 + day - 1 };
+            std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(days * 86_400 + 36_000)).unwrap();
+            Source { agent: "claude".into(), file, id: None, cwd: None }
+        };
+        let read = std::sync::Mutex::new(Vec::new());
+        let newest = |sources: Vec<Source>| {
+            read.lock().unwrap().clear();
+            latest(sources, &["/shop"], |session| {
+                read.lock().unwrap().push(session.id.clone());
+                Some((session.events.last().and_then(|event| event.at.clone()), session.id.clone()))
+            })
+        };
+        let days: Vec<Source> = (1..=12).map(|day| log(&format!("day-{day:02}"), day, false)).collect();
+        assert_eq!(newest(days.clone()).as_deref(), Some("day-12"));
+        assert_eq!(read.lock().unwrap().len(), 4, "the rest is older than what was found");
+        // A file that was touched later than its last word proves nothing yet.
+        let touched = days.into_iter().take(9).chain((1..=4).map(|day| log(&format!("touched-{day}"), day, true))).collect();
+        assert_eq!(newest(touched).as_deref(), Some("day-09"));
+        assert!(newest(Vec::new()).is_none());
     }
 
     #[test]

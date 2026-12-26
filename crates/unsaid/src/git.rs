@@ -89,6 +89,25 @@ pub fn commits(root: &Path, base: &str) -> anyhow::Result<usize> {
     Ok(git(root, &["rev-list", "--count", "--no-merges", &format!("{base}..HEAD")])?.parse()?)
 }
 
+/// What `.gitattributes` says about files, the way GitHub reads it: whether a
+/// tool made them or they were taken from elsewhere. New files are in it, too.
+pub fn marked(root: &Path) -> anyhow::Result<HashMap<String, bool>> {
+    let files = ask(root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"], "")?;
+    let answer = ask(root, &["check-attr", "-z", "--stdin", "linguist-generated", "linguist-vendored"], &String::from_utf8_lossy(&files))?;
+    let mut out = HashMap::new();
+    let mut answer = parts(&answer).into_iter();
+    while let (Some(path), Some(_), Some(value)) = (answer.next(), answer.next(), answer.next()) {
+        let says = match value.as_str() {
+            "set" | "true" => true,
+            "unset" | "false" => false,
+            _ => continue,
+        };
+        // One of the two marks is enough.
+        *out.entry(path).or_insert(says) |= says;
+    }
+    Ok(out)
+}
+
 /// The files that are no longer what they were in `base`, committed or not,
 /// each with the id of its earlier content, if it had one.
 pub fn changed(root: &Path, base: &str) -> anyhow::Result<Vec<(String, Option<String>)>> {

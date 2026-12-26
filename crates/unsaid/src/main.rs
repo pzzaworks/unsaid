@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agent_sessions::setup::{self, Moment};
-use agent_sessions::{Event, EventKind, Session, hook, parse};
+use agent_sessions::{Event, EventKind, Session, Source as Log, hook, parse};
 use anyhow::{Context, bail};
 use clap::{Args, Parser, Subcommand};
 
@@ -268,6 +268,13 @@ fn start() -> anyhow::Result<ExitCode> {
             } else if check && !settled {
                 eprintln!("nothing is settled in `.unsaid` yet");
             }
+            let made = project.skipped();
+            if let [first, rest @ ..] = made.as_slice() {
+                let (more, left) = rest.split_at(rest.len().min(2));
+                let names = [first].into_iter().chain(more).map(String::as_str).collect::<Vec<_>>().join(", ");
+                let left = if left.is_empty() { String::new() } else { format!(" and {} more", left.len()) };
+                eprintln!("left out, because a tool made them: {names}{left}. If you wrote one, mark it `linguist-generated=false` in .gitattributes");
+            }
             let report = Report { review, held };
             let empty = report.review.is_none() && report.held.is_none();
             if json {
@@ -315,26 +322,37 @@ fn start() -> anyhow::Result<ExitCode> {
 
 /// Goes through the conversations that may have touched a project, each with its subagents.
 fn conversations<T: Send>(repo: &Path, wanted: impl Fn(&Session) -> bool + Sync, read: impl Fn(&Session, &[Session]) -> Option<T> + Sync) -> Vec<T> {
-    let logs: Vec<PathBuf> = agent_sessions::discover(&[repo]).into_iter().map(|source| source.file).collect();
-    let (found, _) = agent_sessions::map_sessions(&[repo], |session| {
-        // A subagent hears from another agent, so its log is read with the conversation it worked for.
-        if session.sidechain || !wanted(session) {
-            return None;
-        }
-        let log = logs.iter().find(|log| log.file_stem().is_some_and(|stem| stem == session.id.as_str()));
-        read(session, &log.map(|log| helpers(log)).unwrap_or_default())
-    });
-    found
+    let logs = main_logs(repo);
+    agent_sessions::map_sources(&logs, &[repo], |session| {
+        let part = session.sidechain || !wanted(session);
+        (!part).then(|| read(session, &side(&logs, session))).flatten()
+    })
+    .0
+}
+
+/// The logs that may concern a project. A subagent hears from another agent,
+/// so its log is read with the conversation it worked for.
+fn main_logs(repo: &Path) -> Vec<Log> {
+    agent_sessions::discover(&[repo]).into_iter().filter(|source| !source.is_helper()).collect()
+}
+
+fn side(logs: &[Log], session: &Session) -> Vec<Session> {
+    let log = logs.iter().find(|log| log.file.file_stem().is_some_and(|stem| stem == session.id.as_str()));
+    log.map(|log| helpers(&log.file)).unwrap_or_default()
 }
 
 /// The review of one session: the newest that wrote code here, or the one asked for.
 fn newest(project: &Arc<Project>, id: Option<&str>) -> Option<Review> {
     let asked = |session: &Session| id.is_none_or(|id| session.id.starts_with(id));
-    let found = conversations(project.root(), asked, |session, side| {
-        let (review, trace) = review::review(session, side, &mut Projects::one(Arc::clone(project)))?;
-        Some((review::ended(session), review, trace))
-    });
-    let (at, mut review, trace) = found.into_iter().max_by(|(a, ..), (b, ..)| a.cmp(b))?;
+    let logs = main_logs(project.root());
+    let (at, mut review, trace) = agent_sessions::latest(logs.clone(), &[project.root()], |session| {
+        if session.sidechain || !asked(session) {
+            return None;
+        }
+        let (review, trace) = review::review(session, &side(&logs, session), &mut Projects::one(Arc::clone(project)))?;
+        let at = review::ended(session);
+        Some((at.clone(), (at, review, trace)))
+    })?;
     if let Source::Session { covers, .. } = &mut review.source {
         *covers = change::covers(project, at.as_deref(), &trace);
     }

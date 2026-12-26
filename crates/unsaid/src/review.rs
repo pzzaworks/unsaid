@@ -5,7 +5,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use agent_sessions::{Action, EventKind, Session, actions, hook};
 use regex::Regex;
@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::amount::{self, Amount, WORDS};
 use crate::facts::{self, Pick};
-use crate::packages;
+use crate::{git, packages};
 use crate::settled::Settled;
 use crate::split::{apart, said};
 
@@ -74,6 +74,23 @@ impl Choice {
             settled,
             answered: false,
             session: None,
+        }
+    }
+
+    /// How soon someone has to look at it; the lowest first.
+    pub fn rank(&self) -> u8 {
+        // What people run into, or pay.
+        const FELT: &[&str] = &[
+            "retry", "retries", "attempt", "attempts", "tries", "ttl", "expiry", "expires", "expiration", "lock", "lockout", "fee", "fees", "tax", "price", "discount", "quota", "retention", "deadline",
+            "cooldown", "budget",
+        ];
+        const PLACES: &[&str] = &["width", "height", "zoom", "px", "cols", "rows", "ratio", "opacity", "alpha", "radius", "scale"];
+        let words = || self.question.split(' ');
+        let has = |list: &[&str]| words().any(|word| list.contains(&word));
+        match self.kind {
+            Kind::Value if words().count() == 1 || has(PLACES) || words().any(|word| word.len() == 1) => 2,
+            Kind::Value if !has(FELT) => 1,
+            _ => 0,
         }
     }
 }
@@ -169,7 +186,9 @@ pub fn rule(question: &str) -> bool {
     let words = || question.split(' ');
     let has = |list: &[&str]| words().any(|word| list.contains(&word));
     let looks = has(LOOKS) && !has(&["bytes", "kb", "mb", "gb", "days", "hours", "minutes"]) && !(has(&["text", "label"]) && has(&["length"]));
-    words().any(limits) || (words().any(measures) && words().count() > 1 && !looks)
+    // `day ms` and `seconds per year` are how time is counted.
+    let conversion = words().all(|word| matches!(word, "per" | "in" | "a" | "one") || amount::is_unit(word));
+    words().any(limits) || (words().any(measures) && words().count() > 1 && !looks && !conversion)
 }
 
 /// `900000` under a name in milliseconds, as the largest unit it fills.
@@ -458,6 +477,10 @@ pub struct Project {
     inside: String,
     pub settled: Settled,
     given: Vec<Given>,
+    /// What `.gitattributes` says about who made a file. Asked for once it matters.
+    marked: OnceLock<HashMap<String, bool>>,
+    /// The files that would have been read if a tool had not made them.
+    skipped: Mutex<BTreeSet<String>>,
 }
 
 impl Project {
@@ -477,7 +500,7 @@ impl Project {
 
     fn new(root: &Path, settled: Settled) -> Self {
         let inside = root.strip_prefix(hook::project(root)).map(|way| way.join("").to_string_lossy().into_owned()).unwrap_or_default();
-        Self { root: root.to_owned(), inside, settled, given: instructions(root) }
+        Self { root: root.to_owned(), inside, settled, given: instructions(root), marked: OnceLock::new(), skipped: Mutex::default() }
     }
 
     pub fn root(&self) -> &Path {
@@ -492,6 +515,22 @@ impl Project {
     /// A file of the folder that is looked at, as seen from the top.
     pub fn path(&self, file: &str) -> String {
         format!("{}{file}", self.inside)
+    }
+
+    /// Whether nobody decided what is in a file, named as seen from the top:
+    /// a tool made it, or it was taken from elsewhere.
+    pub fn made(&self, file: &str, code: &str) -> bool {
+        let marked = || self.marked.get_or_init(|| git::marked(&self.top()).unwrap_or_default());
+        let made = !packages::is_list(file) && marked().get(file).copied().unwrap_or_else(|| facts::is_made(file, code));
+        if made && let Ok(mut skipped) = self.skipped.lock() {
+            skipped.insert(file.to_owned());
+        }
+        made
+    }
+
+    /// The files that `made` was true for, so that nothing is left out in silence.
+    pub fn skipped(&self) -> Vec<String> {
+        self.skipped.lock().map(|skipped| skipped.iter().cloned().collect()).unwrap_or_default()
     }
 
     /// The way back: `None` for a file outside that folder.
@@ -971,7 +1010,11 @@ fn standing(session: &Session, trace: &Trace, project: &Project) -> Option<Revie
     };
     let mut known = HashSet::new();
     for ((file, kind, pick), found) in &trace.found {
-        let now = files.entry(file).or_insert_with(|| decisions(file, &facts::read(&project.root.join(file)).unwrap_or_default()));
+        let now = files.entry(file).or_insert_with(|| {
+            let code = facts::read(&project.root.join(file)).unwrap_or_default();
+            let found = decisions(file, &code);
+            if !found.is_empty() && project.made(&project.path(file), &code) { Vec::new() } else { found }
+        });
         // Only what the code still says is worth your time.
         let Some(line) = now.iter().find(|(other, own, _)| (other, own) == (kind, pick)).map(|(_, _, line)| *line) else { continue };
         let verdict = judge(project, file, line, *kind, pick, *found);
@@ -1095,7 +1138,7 @@ mod tests {
     }
 
     fn read(session: &Session, side: &[Session], repo: &Path, settled: &str) -> Option<Review> {
-        let project = Project { root: repo.to_path_buf(), inside: String::new(), settled: Settled::read(settled, repo), given: Vec::new() };
+        let project = Project { root: repo.to_path_buf(), inside: String::new(), settled: Settled::read(settled, repo), given: Vec::new(), marked: OnceLock::new(), skipped: Mutex::default() };
         review(session, side, &mut Projects::one(Arc::new(project))).map(|(review, _)| review)
     }
 
@@ -1162,10 +1205,10 @@ mod tests {
 
     #[test]
     fn a_measure_needs_something_it_measures() {
-        for name in ["max files", "lock ms", "chunk size", "session days", "threshold", "max font size", "avatar size bytes", "text length", "duration seconds", "transition days"] {
+        for name in ["max files", "lock ms", "chunk size", "session days", "threshold", "max font size", "avatar size bytes", "text length", "duration seconds", "transition days", "min ms"] {
             assert!(rule(name), "{name}");
         }
-        for name in ["size", "minutes", "icon size", "text size", "stroke length", "fade ms", "port"] {
+        for name in ["size", "minutes", "icon size", "text size", "stroke length", "fade ms", "port", "day ms", "ms per day", "seconds per year", "bytes in a kb"] {
             assert!(!rule(name), "{name}");
         }
         assert!(gives(&Prose::new("at most 10 MB"), &pick("size", "10485760"), Trust::Near), "still an amount");
@@ -1248,7 +1291,7 @@ mod tests {
 
     #[test]
     fn a_change_is_explained_by_the_strongest_claim() {
-        let project = Project { root: PathBuf::from("/nowhere"), inside: String::new(), settled: Settled::default(), given: Vec::new() };
+        let project = Project { root: PathBuf::from("/nowhere"), inside: String::new(), settled: Settled::default(), given: Vec::new(), marked: OnceLock::new(), skipped: Mutex::default() };
         let witness = |session: &str, recent, file: &str, from| {
             let found = [((file.to_owned(), Kind::Value, pick("max retries", "3")), Found { from, mentioned: false, answered: false })].into();
             Witness { session: session.into(), trace: Trace { found, ..Trace::default() }, recent }

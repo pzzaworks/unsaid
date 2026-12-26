@@ -17,7 +17,7 @@ pub mod setup;
 pub mod shell;
 
 pub use action::{Action, actions};
-pub use discover::{Source, discover, helpers, load, map_sessions};
+pub use discover::{Source, discover, helpers, latest, load, map_sessions, map_sources};
 pub use model::{Event, EventKind, Session};
 
 /// Ends quietly when the reader of our output has left, as in `| head`.

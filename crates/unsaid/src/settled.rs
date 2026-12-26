@@ -364,7 +364,7 @@ impl<'a> Look<'a> {
             let Some(code) = facts::read(&top.join(file)) else { continue };
             // Reading every number of every file would take several times as long.
             let named = names.as_ref().is_some_and(|names| names.is_match(&code));
-            if !named && !hides(file, &code) {
+            if (!named && !hides(file, &code)) || self.project.made(file, &code) {
                 continue;
             }
             for (kind, pick, line) in review::decisions(file, &code) {

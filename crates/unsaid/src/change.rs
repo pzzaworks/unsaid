@@ -79,7 +79,8 @@ pub fn since(project: &Project, commit: &str) -> anyhow::Result<Change> {
     let code: Vec<(String, Option<String>)> = rest.into_iter().filter(|(path, _)| facts::is_code(path) || is_manifest(path)).collect();
     let olds = git::texts(&top, code.iter().filter_map(|(_, old)| old.as_deref()))?;
     let now = |file: &str| if facts::is_source(&top, file) { facts::read(&top.join(file)).unwrap_or_default() } else { String::new() };
-    let turns: Vec<Turn> = code.into_iter().map(|(file, old)| Turn { new: now(&file), old: old.and_then(|id| olds.get(&id).cloned()).unwrap_or_default(), file }).collect();
+    let mut turns: Vec<Turn> = code.into_iter().map(|(file, old)| Turn { new: now(&file), old: old.and_then(|id| olds.get(&id).cloned()).unwrap_or_default(), file }).collect();
+    turns.retain(|turn| !project.made(&turn.file, if turn.new.is_empty() { &turn.old } else { &turn.new }));
     let tested = tests.iter().any(|(path, _)| top.join(path).is_file()) || turns.iter().any(|turn| facts::tests(&turn.new) > facts::tests(&turn.old));
     let mut fresh = fresh(&turns);
     if fresh.iter().any(|(_, kind, ..)| *kind == Kind::Package) {

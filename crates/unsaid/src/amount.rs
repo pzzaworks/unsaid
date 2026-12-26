@@ -68,6 +68,11 @@ fn units(word: &str) -> Vec<&'static Unit> {
     UNITS.iter().filter(|unit| unit.names.contains(&word) || unit.words.contains(&word)).collect()
 }
 
+/// Whether a word is a unit, whatever it measures.
+pub fn is_unit(word: &str) -> bool {
+    !units(word).is_empty()
+}
+
 /// How many milliseconds a unit has, in the words of any language.
 pub fn milliseconds(word: &str) -> Option<f64> {
     units(&word.to_lowercase()).into_iter().find(|unit| unit.of == Of::Time).map(|unit| unit.sizes[0] * 1000.0)
