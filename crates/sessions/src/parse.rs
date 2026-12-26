@@ -70,7 +70,7 @@ impl Log {
     }
 
     fn push(&mut self, kind: EventKind) {
-        if let EventKind::User(text) | EventKind::Agent(text) = &kind
+        if let EventKind::User(text) | EventKind::Notice(text) | EventKind::Agent(text) = &kind
             && text.trim().is_empty()
         {
             return;
@@ -119,7 +119,14 @@ pub fn claude(file: &Path) -> anyhow::Result<Session> {
                         log.answer(part["tool_use_id"].as_str(), text_of(&part["content"]), part["is_error"] == true);
                     }
                 }
-                log.push(EventKind::User(user_text(content)));
+                // The agent wrote the summary to itself, from what came before it.
+                if record["isCompactSummary"] != true {
+                    log.push(words(&record, user_text(content)));
+                }
+            }
+            // What is typed while the agent works is logged apart.
+            Some("attachment") if record["attachment"]["type"] == "queued_command" => {
+                log.push(words(&record["attachment"], text_of(&record["attachment"]["prompt"])));
             }
             Some("assistant") => {
                 for part in content.as_array().into_iter().flatten() {
@@ -134,6 +141,35 @@ pub fn claude(file: &Path) -> anyhow::Result<Session> {
         }
     }
     Ok(Session { conversation, ..finish("claude", file, log, sidechain) })
+}
+
+/// Text in the user's place, told apart by who put it there. Newer logs name
+/// the origin, older ones only mark what is not for the user to see.
+fn words(record: &Value, text: String) -> EventKind {
+    const PROGRAM: [&str; 9] = [
+        "<task-notification>",
+        "<local-command-stdout>",
+        "<local-command-stderr>",
+        "<local-command-caveat>",
+        "<bash-stdout>",
+        "<bash-stderr>",
+        "<system-reminder>",
+        "[Request interrupted by user",
+        "Stop hook feedback:",
+    ];
+    let other = record["origin"]["kind"].as_str().is_some_and(|kind| kind != "human");
+    if other || record["isMeta"] == true || PROGRAM.iter().any(|start| text.trim_start().starts_with(start)) {
+        EventKind::Notice(text)
+    } else {
+        EventKind::User(text)
+    }
+}
+
+/// Codex sends its own notes as the user or the developer. The instruction
+/// files it sends the same way are the user's words.
+fn codex_words(role: &Value, text: String) -> EventKind {
+    const PROGRAM: [&str; 5] = ["<environment_context>", "<turn_aborted>", "<subagent_notification>", "<skill>", "<hook_prompt"];
+    if role != "user" || PROGRAM.iter().any(|start| text.trim_start().starts_with(start)) { EventKind::Notice(text) } else { EventKind::User(text) }
 }
 
 fn user_text(content: &Value) -> String {
@@ -166,7 +202,7 @@ pub fn codex(file: &Path) -> anyhow::Result<Session> {
             Some("compacted") => log.push(EventKind::Compaction),
             Some("response_item") => match payload["type"].as_str() {
                 Some("message") if payload["role"] == "assistant" => log.push(EventKind::Agent(text_of(&payload["content"]))),
-                Some("message") => log.push(EventKind::User(text_of(&payload["content"]))),
+                Some("message") => log.push(codex_words(&payload["role"], text_of(&payload["content"]))),
                 Some("function_call") => log.call(payload["call_id"].as_str(), payload["name"].as_str().unwrap_or_default(), &payload["arguments"]),
                 Some("custom_tool_call") => log.call(payload["call_id"].as_str(), payload["name"].as_str().unwrap_or_default(), &payload["input"]),
                 Some("local_shell_call") => log.call(payload["call_id"].as_str(), "shell", &payload["action"]),
@@ -637,6 +673,7 @@ mod tests {
     fn kinds(session: &Session) -> Vec<String> {
         let short = |event: &Event| match &event.kind {
             EventKind::User(text) => format!("user:{text}"),
+            EventKind::Notice(text) => format!("notice:{text}"),
             EventKind::Agent(text) => format!("agent:{text}"),
             EventKind::Call { name, .. } => format!("call:{name}"),
             EventKind::Result { text, error, .. } => format!("result:{text}:{error}"),
@@ -680,6 +717,46 @@ mod tests {
         let session = claude(file.path()).unwrap();
         assert_eq!(kinds(&session), ["user:go", "agent:ok", "call:Read", "result:File does not exist.:true", "compaction"]);
         assert_eq!(session.result_of(2), Some(("File does not exist.", true)));
+    }
+
+    #[test]
+    fn only_what_a_person_typed_is_the_users() {
+        let user = |more: Value, text: &str| {
+            let mut record = json!({"type":"user","cwd":"/r","message":{"role":"user","content":text}});
+            record.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            record
+        };
+        let queued = |kind: &str, prompt: Value| json!({"type":"attachment","attachment":{"type":"queued_command","origin":{"kind":kind},"prompt":prompt}});
+        let file = write(&[
+            user(json!({}), "old log"),
+            user(json!({"origin":{"kind":"human"}}), "typed"),
+            user(json!({"origin":{"kind":"task-notification"}}), "done"),
+            user(json!({"isMeta":true}), "a skill"),
+            user(json!({"isCompactSummary":true}), "summary"),
+            user(json!({}), "<local-command-stdout>ok</local-command-stdout>"),
+            user(json!({}), "<command-name>/review</command-name><command-args>max 5</command-args>"),
+            queued("human", json!("while you work")),
+            queued("human", json!([{"type":"text","text":"with a picture"},{"type":"image","source":{}}])),
+            queued("peer", json!("from another agent")),
+            json!({"type":"attachment","attachment":{"type":"date"}}),
+        ]);
+        assert_eq!(
+            kinds(&claude(file.path()).unwrap()),
+            [
+                "user:old log",
+                "user:typed",
+                "notice:done",
+                "notice:a skill",
+                "notice:<local-command-stdout>ok</local-command-stdout>",
+                "user:<command-name>/review</command-name><command-args>max 5</command-args>",
+                "user:while you work",
+                "user:with a picture",
+                "notice:from another agent",
+            ]
+        );
+        let said = |role: &str, text: &str| json!({"type":"response_item","payload":{"type":"message","role":role,"content":[{"type":"input_text","text":text}]}});
+        let file = write(&[said("developer", "rules"), said("user", "<environment_context>x</environment_context>"), said("user", "# AGENTS.md instructions"), said("user", "go")]);
+        assert_eq!(kinds(&codex(file.path()).unwrap()), ["notice:rules", "notice:<environment_context>x</environment_context>", "user:# AGENTS.md instructions", "user:go"]);
     }
 
     #[test]

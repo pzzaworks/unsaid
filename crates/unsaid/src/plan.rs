@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::Value;
 
-use crate::review::WORDS;
+use crate::amount::WORDS;
 use crate::split::{Assumption, Decision, Nature, Raised, Reading, UNRAISED, nature, said, spread};
 
 /// Topics to file a decision under, with names to reuse so that agents meet.

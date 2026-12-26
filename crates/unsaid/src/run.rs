@@ -5,7 +5,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
@@ -13,6 +13,7 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 use crate::agents::Runner;
+use crate::git::{self, command, git, uncommitted};
 
 /// Set for everything unsaid starts, so that an agent cannot start it again.
 const INSIDE: &str = "UNSAID_RUN";
@@ -49,45 +50,15 @@ impl Candidate {
     }
 }
 
-/// The variables that point git at one repository. A git hook sets them, and
-/// with them every command here would work on that repository, not on a copy.
-static POINTERS: LazyLock<Vec<String>> = LazyLock::new(|| {
-    let output = Command::new("git").args(["rev-parse", "--local-env-vars"]).output();
-    output.map(|output| String::from_utf8_lossy(&output.stdout).lines().map(str::to_owned).collect()).unwrap_or_default()
-});
-
-/// A command that finds its repository by its folder alone.
-fn command(program: &str) -> Command {
-    let mut command = Command::new(program);
-    POINTERS.iter().for_each(|name| {
-        command.env_remove(name);
-    });
-    command
-}
-
-fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let output = command("git").arg("-C").arg(dir).args(args).output().context("git is needed")?;
-    if !output.status.success() {
-        bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&output.stderr).trim());
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim_end().to_owned())
-}
-
 /// The top of the repository around `folder`, and the way back down to it.
 pub fn top(folder: &Path) -> anyhow::Result<(PathBuf, PathBuf)> {
-    let top = git(folder, &["rev-parse", "--show-toplevel"]).ok().and_then(|top| Path::new(&top).canonicalize().ok());
-    let top = top.with_context(|| format!("{} is not in a git repository, and the copies are clones of one", folder.display()))?;
+    let top = git::top(folder).with_context(|| format!("{} is not in a git repository, and the copies are clones of one", folder.display()))?;
     git(&top, &["rev-parse", "--verify", "--quiet", "HEAD"]).ok().with_context(|| format!("{} has no commit yet, so there is nothing to copy", top.display()))?;
     let below = folder.strip_prefix(&top).unwrap_or(Path::new("")).to_owned();
     if !below.as_os_str().is_empty() && git(&top, &["cat-file", "-e", &format!("HEAD:{}", below.display())]).is_err() {
         bail!("{} is not in the last commit, which is what the copies hold", below.display());
     }
     Ok((top, below))
-}
-
-/// How many files differ from the last commit, and so are not in the copies.
-pub fn uncommitted(repo: &Path) -> usize {
-    git(repo, &["status", "--porcelain", "--untracked-files=all"]).map_or(0, |list| list.lines().count())
 }
 
 /// A clone of the repository's HEAD with no way back to it.

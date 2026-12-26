@@ -26,7 +26,11 @@ pub struct Event {
 
 #[derive(Debug, Clone)]
 pub enum EventKind {
+    /// What a person typed. In a subagent's log these are the agent's orders.
     User(String),
+    /// What a program put where the user's words go: a finished task's report,
+    /// a hook's answer, a reminder. Nobody typed it.
+    Notice(String),
     Agent(String),
     Call {
         id: String,

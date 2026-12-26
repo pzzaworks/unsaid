@@ -58,15 +58,16 @@ Real output, shortened, from the [login experiment](#results). The prompt asked 
 
 ## Why Unsaid
 
-Run a prompt once and you get one answer, with every open question already settled for you. The agent rarely mentions that it settled them. `unsaid review` tells you which ones they were, from the session itself, at no extra cost.
+Run a prompt once and you get one answer, with every open question already settled for you. The next run may settle them another way. `unsaid review` tells you which ones the agent settled, from the session itself, at no extra cost.
 
 Run the prompt several times and the answers show which questions those were. You decide them, add them to the prompt, and the next run is yours.
 
 ## Features
 
 - **After the work.** `unsaid review` reads a finished session and separates what you said, what the project already had and what the agent decided alone: limits, times, sizes, new packages, hidden errors and written assumptions. Subagents included.
+- **The whole change.** `unsaid review --since main` reads what git says changed, and also lists what no session explains.
 - **Without asking.** A stop hook has Claude Code and Codex name those values before they finish.
-- **Decide once.** `unsaid settle` keeps your answer in the repository, and later code that differs is reported.
+- **Decide once.** `unsaid settle` keeps your answer in the repository, and code that differs is reported, whoever wrote it.
 - **Coin flips.** One agent, asked twice, answers twice. Your next run may land on the other side.
 - **Habits.** Each agent is sure of itself, and they differ. You got the taste of whichever one you picked.
 - **Shared guesses.** They all agree, and you never said it. The easiest kind to miss.
@@ -106,7 +107,9 @@ In a repository with at least one commit:
 
 ```bash
 unsaid review                     # what the last session decided for you
+unsaid review --since main        # what was decided in the whole branch
 unsaid settle "max retries = 5"   # keep your own answer
+unsaid review --check             # is the code still what you settled?
 unsaid agents                     # the agents it can start
 unsaid plan "Add retries to the client" --agents claude,codex
 unsaid ask "Add retries to the client" --agents claude,codex -n 3
@@ -138,12 +141,43 @@ Options of `review`:
 | Option | Description |
 | --- | --- |
 | `--session` | A session id, or its start. The newest session that wrote code by default |
+| `--since <ref>` | Read everything that changed since this commit or branch, whoever wrote it |
 | `--all` | Show every value, not only limits, times, sizes and money |
-| `--check` | Exit with 1 when the code differs from a decision in `.unsaid`, and with 2 when it could not look |
+| `--check` | Hold the whole code to `.unsaid`, whoever wrote it |
 | `--json` | Print JSON |
 | `--markdown` | Print Markdown, for a pull request |
 
-Write an answer the way you would say it: `"lock = 15 minutes"` covers a `LOCK_MS` of `900000` too. `settle` also takes `"package zod = no"` for a package you do not want, and `"on error = throw"` for a project where no error may be hidden. Your own comments in `.unsaid` stay as they are. Commit it, and everyone's sessions are held to it.
+When work was committed after the session, the review says so: `session of 2026-02-01; 12 commits since then are not covered`. A commit does not count when it mostly holds what the session wrote or installed, or only takes lines away.
+
+### The whole change
+
+`review` alone reads one session. `review --since main` starts from git instead: the commits since then, what is not committed yet, and new files. It lists the limits, packages and hidden errors in them. Those that a session wrote stay where they always are. The rest come under "In the change, and no session explains it": a script, another machine or a person put them there. Code that only moved is not new.
+
+### Keep an answer
+
+Write an answer the way you would say it: `"lock window = 15 minutes"` covers a `LOCK_WINDOW_MS` of `900000` too. `2 weeks`, `1.5 hours`, `20%`, `8k` and `10 MB` are understood as well. `at most 5`, `at least 3` and `3-5` leave room. The first amount counts, and what follows ` # ` is a note.
+
+| Line | What it says |
+| --- | --- |
+| `max retries = 5` | The value under this name, wherever it stands |
+| `limit in src/api.ts = 20` | The same, for one file or folder; `in .` is the whole project |
+| `package zod = no` | A package you do not want |
+| `file .github/workflows = no` | A file or folder you do not want |
+| `on error = throw` | No error may be hidden |
+
+A path is read as in `.gitignore`. It has a slash or a dot in it, or, behind `in`, is the name of a file or folder that is there. The line that names the nearest place counts. Any other line, such as `region = eu` or `max retries = not 3`, is told to the agents and not checked, and `settle` says so. Your own comments in `.unsaid` stay as they are. Commit it, and everyone's sessions are held to it.
+
+`unsaid review --check` compares the code as it stands with these lines. It needs no session, so it also works in a release script or on a machine without logs. Tests, fixtures, text, comments and what git ignores do not count.
+
+Packages are looked up in `package.json`, `Cargo.toml`, `pyproject.toml`, `requirements.txt`, `Pipfile`, `go.mod`, `Gemfile` and `composer.json`. In a project that has only another list, such as a `pom.xml`, the line is not counted as kept.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | The code keeps what you settled |
+| `1` | It says something else somewhere |
+| `2` | There was nothing to look at, neither a decision in `.unsaid` nor a session, or something went wrong |
+
+Three things are said and do not fail. A settled name that is nowhere in the code may have been renamed. A name that is there may have a value that cannot be read, as in `#define MAX_RETRIES 3`. And a name of one word, such as `limit` or `timeout ms`, means many things in one project, so it is held only to what a session wrote, until you name a place for it.
 
 ### In a pull request
 
@@ -152,6 +186,8 @@ Let the people who review the code see what was decided along the way:
 ```bash
 unsaid review --markdown | gh pr comment --body-file -
 ```
+
+With `--since main` it covers the whole branch, not only the last session.
 
 With [Byheart](https://github.com/pzzaworks/byheart), the comment also says what the agent wrote from memory:
 
@@ -196,9 +232,9 @@ A split or a shared answer is claimed only for questions the agents named alike.
 
 On one small repository, with Claude Code on Haiku and OpenCode on GLM 5.3 Flash one after the other, three plans of this prompt took 17 to 21 seconds, and one `ask` took 50.
 
-After the work, a stop hook reads what the agent wrote. If it picked a limit, a time or a package that neither you nor the project gave, and did not tell you, it is sent back once to say so. It also hears when the code differs from what you settled.
+After the work, a stop hook reads what the agent wrote. If it picked a limit, a time or a package that neither you nor the project gave, and did not tell you, it is sent back once to say so. It also hears when the code differs from what you settled, unless you asked for that very value. Once the agent has told you and you wrote again, it is not brought up a second time. Each file is held to the `.unsaid` of the repository it lies in, wherever the agent was started. A repository outside that folder counts only if it keeps decisions, or is another working tree of the same one.
 
-What you settled is not only checked afterwards: every session starts by hearing the decisions in `.unsaid`, so the agent does not have to guess them again.
+What you settled is not only checked afterwards: every session starts by hearing the decisions in `.unsaid`, so the agent does not have to guess them again. It is asked to keep your new answers with `unsaid settle`. Started in a folder with repositories directly in it, the agent hears which of them keep decisions, and reads the file before it writes there.
 
 Let your agents do both on their own:
 
@@ -223,7 +259,9 @@ Tested end to end with twenty of them, Claude Code, Codex and OpenCode included;
 3. **Read the decisions.** New files and packages, numbers, status codes, what happens on bad input, tests, and what your probes print.
 4. **Line them up.** One question at a time: where the attempts part, and what they share that your prompt does not say.
 
-`review` runs nothing. It walks through the session's log and asks of every decision in the code where it came from: your messages and instruction files, something the agent read in the project, or neither. Only what is still in the code is shown.
+`review` runs no agent. It walks through the session's log and asks of every decision in the code where it came from: your messages and instruction files, something the agent read in the project, or neither. Only what is still in the code is shown.
+
+Your messages are what you typed, also while the agent was working, what you chose when it asked, and what you wrote when you turned a call down. Summaries, reports of helpers and answers of hooks stand in the same place in a log, and are not your word. Instruction files are those of the project, `CLAUDE.md` and `AGENTS.md` in the folders above it up to your home folder, and the global ones of Claude Code, Codex and Gemini. Those outside the project count only where they call a value by its full name: "stop a command after 3 attempts" does not approve `MAX_RETRIES = 3`. Unsaid only reads them.
 
 ## Results
 

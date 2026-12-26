@@ -19,6 +19,10 @@ pub enum Moment {
     Failed,
     /// The agent is about to finish.
     Stop,
+    /// A subagent begins.
+    Helper,
+    /// A subagent is about to finish.
+    HelperStop,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +51,8 @@ pub struct Host {
     layout: Layout,
     /// Event names for start, prompt, after, failed and stop.
     events: [Option<&'static str>; 5],
+    /// Event names for a subagent's start and stop, where the agent has them.
+    helpers: [Option<&'static str>; 2],
     /// Its own logs cannot be read, so the hook has to keep them.
     pub recorded: bool,
     /// What the user still has to do.
@@ -58,11 +64,14 @@ const CLAUDE: [Option<&str>; 5] = [Some("SessionStart"), Some("UserPromptSubmit"
 const CLAUDE_LESS: [Option<&str>; 5] = [Some("SessionStart"), Some("UserPromptSubmit"), Some("PostToolUse"), None, Some("Stop")];
 
 const fn host(id: &'static str, programs: &'static [&'static str], folder: (&'static str, &'static str), file: &'static str, layout: Layout, events: [Option<&'static str>; 5]) -> Host {
-    Host { id, programs, folder, file, layout, events, recorded: false, note: None }
+    Host { id, programs, folder, file, layout, events, helpers: [None, None], recorded: false, note: None }
 }
 
 pub const HOSTS: &[Host] = &[
-    host("claude", &["claude"], ("CLAUDE_CONFIG_DIR", ".claude"), "settings.json", Layout::Grouped, CLAUDE),
+    Host {
+        helpers: [Some("SubagentStart"), Some("SubagentStop")],
+        ..host("claude", &["claude"], ("CLAUDE_CONFIG_DIR", ".claude"), "settings.json", Layout::Grouped, CLAUDE)
+    },
     Host {
         note: Some("run /hooks in Codex once and trust them"),
         ..host("codex", &["codex"], ("CODEX_HOME", ".codex"), "hooks.json", Layout::Grouped, CLAUDE_LESS)
@@ -116,7 +125,7 @@ impl Host {
     }
 
     fn event(&self, moment: Moment) -> Option<&'static str> {
-        self.events[moment as usize]
+        self.events.iter().chain(&self.helpers).nth(moment as usize).copied().flatten()
     }
 }
 
@@ -408,6 +417,14 @@ mod tests {
         } }));
         assert_eq!(read("copilot")["hooks"]["agentStop"][0]["command"], "/opt/bin/tool gate");
         assert!(read("codex")["hooks"].get("PostToolUseFailure").is_none());
+    }
+
+    #[test]
+    fn subagents_are_heard_only_where_the_agent_has_an_event_for_them() {
+        let events = |id: &str| [Moment::Stop, Moment::Helper, Moment::HelperStop].map(|moment| host_of(id).unwrap().event(moment));
+        assert_eq!(events("claude"), [Some("Stop"), Some("SubagentStart"), Some("SubagentStop")]);
+        assert_eq!(events("qwen"), [Some("Stop"), None, None]);
+        assert_eq!(events("cursor"), [Some("stop"), None, None]);
     }
 
     #[test]

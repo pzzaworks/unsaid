@@ -1,8 +1,9 @@
 //! Reads the conversations coding agents leave on disk into one event model.
 //!
 //! Every agent stores its transcripts differently. This crate turns them into
-//! a [`Session`]: an ordered list of what the user said, what the agent said,
-//! which tools it called and what those tools answered. Agents without a
+//! a [`Session`]: an ordered list of what the user typed, what a program put in
+//! the user's place, what the agent said, which tools it called and what those
+//! tools answered. Agents without a
 //! readable local log can be captured through their hooks (see [`hook`]). [`setup`]
 //! registers a tool with those hooks and [`reply`] answers through them.
 
@@ -16,7 +17,7 @@ pub mod setup;
 pub mod shell;
 
 pub use action::{Action, actions};
-pub use discover::{Source, discover, load, map_sessions};
+pub use discover::{Source, discover, helpers, load, map_sessions};
 pub use model::{Event, EventKind, Session};
 
 /// Ends quietly when the reader of our output has left, as in `| head`.

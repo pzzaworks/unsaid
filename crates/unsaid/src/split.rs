@@ -120,14 +120,17 @@ fn duration(value: &str, names: &BTreeSet<&str>) -> Option<String> {
 
 /// Whether the prompt holds an answer as a whole word.
 pub fn said(prompt: &str, answer: &str) -> bool {
+    prompt.match_indices(answer).any(|(at, _)| apart(prompt, at, answer.len()))
+}
+
+/// Whether what stands at this place is a word or number of its own.
+pub fn apart(text: &str, at: usize, length: usize) -> bool {
     let word = |c: char| c.is_alphanumeric() || c == '.';
-    prompt.match_indices(answer).any(|(at, _)| {
-        let before = prompt[..at].chars().next_back();
-        let mut after = prompt[at + answer.len()..].chars();
-        let next = after.next();
-        let ends = next == Some('.') && after.next().is_none_or(char::is_whitespace);
-        !before.is_some_and(word) && (ends || !next.is_some_and(word))
-    })
+    let before = text[..at].chars().next_back();
+    let mut after = text[at + length..].chars();
+    let next = after.next();
+    let ends = next == Some('.') && after.next().is_none_or(char::is_whitespace);
+    !before.is_some_and(word) && (ends || !next.is_some_and(word))
 }
 
 pub fn read(attempts: &[Attempt], prompt: &str) -> Reading {

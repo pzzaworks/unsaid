@@ -9,6 +9,11 @@ use ignore::WalkBuilder;
 use regex::Regex;
 use similar::{ChangeTag, TextDiff};
 
+use crate::amount::{milliseconds, unit};
+use crate::comments::{comments, within};
+use crate::git;
+use crate::packages::{is_list, is_manifest, listed};
+
 /// Questions and one attempt's answers to them.
 pub type Answers = BTreeMap<String, String>;
 
@@ -55,7 +60,6 @@ static ENV: LazyLock<Regex> = LazyLock::new(|| {
 static THROWS: LazyLock<Regex> = LazyLock::new(|| regex(r"\b(?:throw\s+new\s+|raise\s+)([A-Z]\w+)"));
 static EMPTY: LazyLock<Regex> = LazyLock::new(|| regex(r"\breturn\s+(null|undefined|None|nil|false|NaN)\b"));
 static RUST_ERROR: LazyLock<Regex> = LazyLock::new(|| regex(r"\b(?:return\s+)?Err\(|\bbail!\(|\.ok_or"));
-static DEPENDENCY: LazyLock<Regex> = LazyLock::new(|| regex(r#"^\s*"?(@?[\w./-]+)"?\s*[:=]\s*[{"]"#));
 static ASSUMED: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)(?://|#|\*|--)\s*(.*\b(?:assum|we treat|treated as|by design|intentionally|note:)\w*.*)"));
 static ROUNDING: LazyLock<Regex> = LazyLock::new(|| regex(r"\b(Math\.(?:round|floor|ceil|trunc)|toFixed|ROUND_[A-Z_]+|\.round\(|\.floor\(|\.ceil\(|\bround\()"));
 static ASSUMES: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)(?://+|#|^\s*\*)\s*(.*\bassum(?:e|es|ed|ing|ption)\b.*)"));
@@ -68,12 +72,6 @@ static PROMISE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static EXCEPT: LazyLock<Regex> =
     LazyLock::new(|| regex(r#"(?m)^[ \t]*except\b[^\n:]*:\s*(?:#[^\n]*\s*)*(?:pass\b|continue\b|return\s+(None|False|\[\]|\{\}|""|''))"#));
-// `"httpx>=0.27"` in a list of a pyproject.toml.
-static REQUIREMENT: LazyLock<Regex> = LazyLock::new(|| regex(r#""([A-Za-z][\w.-]*)(?:\[[^\]]*\])?\s*[<>=~!]=[^"]*""#));
-static INSTALL: LazyLock<Regex> = LazyLock::new(|| {
-    regex(r"\b(?:(?:npm|pnpm|yarn|bun)\s+(?:add|install|i)|cargo\s+add|(?:uv|poetry)\s+add|pip3?\s+install)\b([^\n;&|]*)")
-});
-
 /// A number under the name the code gives it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Pick {
@@ -81,49 +79,27 @@ pub struct Pick {
     pub answer: String,
 }
 
-/// Every number a piece of code chose, with the line it stands on. An example
-/// in a comment chooses nothing.
-pub fn placed(code: &str) -> Vec<(Pick, usize)> {
-    numbers(code).into_iter().filter(|(_, at)| !commented(code, *at)).map(|(pick, at)| (pick, code[..at].matches('\n').count() + 1)).collect()
+/// Every number a piece of a file chose, with the line it stands on. An
+/// example in a comment chooses nothing.
+pub fn placed(file: &str, code: &str) -> Vec<(Pick, usize)> {
+    let picks = numbers(code);
+    if picks.is_empty() {
+        return Vec::new();
+    }
+    let comments = comments(file, code);
+    let mut out = Vec::new();
+    let (mut line, mut seen) = (1, 0);
+    for (pick, at) in picks.into_iter().filter(|(_, at)| !within(&comments, *at)) {
+        line += code[seen..at].matches('\n').count();
+        seen = at;
+        out.push((pick, line));
+    }
+    out
 }
 
 /// Every number under a name, comments included.
 pub fn picks(code: &str) -> Vec<Pick> {
     numbers(code).into_iter().map(|(pick, _)| pick).collect()
-}
-
-/// How many milliseconds a unit has, in the words of any language.
-fn milliseconds(unit: &str) -> Option<f64> {
-    Some(match unit.to_lowercase().as_str() {
-        "nanos" | "nanosecond" | "nanoseconds" => 0.000_001,
-        "micros" | "microsecond" | "microseconds" => 0.001,
-        "ms" | "millis" | "millisecond" | "milliseconds" => 1.0,
-        "s" | "sec" | "secs" | "second" | "seconds" => 1000.0,
-        "mins" | "minute" | "minutes" => 60_000.0,
-        "hour" | "hours" => 3_600_000.0,
-        "day" | "days" => 86_400_000.0,
-        "weeks" => 604_800_000.0,
-        _ => return None,
-    })
-}
-
-/// A name without the unit at its end, and that unit.
-pub fn unit(question: &str) -> (&str, Option<&str>) {
-    question.rsplit_once(' ').filter(|(_, last)| milliseconds(last).is_some()).map_or((question, None), |(name, last)| (name, Some(last)))
-}
-
-/// Whether this place is inside a comment.
-fn commented(code: &str, at: usize) -> bool {
-    // A block that opens a line and has not closed yet. `src/*` opens nothing.
-    let opens = code[..at].match_indices("/*").filter(|(slash, _)| code[..*slash].lines().next_back().is_none_or(|line| code[..*slash].ends_with('\n') || line.trim().is_empty())).last();
-    if opens.is_some_and(|(open, _)| !code[open..at].contains("*/")) {
-        return true;
-    }
-    let start = code[..at].rfind('\n').map_or(0, |end| end + 1);
-    let line = code[start..].lines().next().unwrap_or_default().trim_start();
-    let before = &code[start..at];
-    // `#[arg(default_value_t = 3)]` is code, and so is what follows `https://`.
-    line.starts_with("* ") || (line.starts_with('#') && !line.starts_with("#[")) || before.match_indices("//").any(|(slashes, _)| !before[..slashes].ends_with(':'))
 }
 
 fn numbers(code: &str) -> Vec<(Pick, usize)> {
@@ -155,13 +131,23 @@ fn numbers(code: &str) -> Vec<(Pick, usize)> {
     out
 }
 
+/// A quick look at whether `hidden_failures` can find anything.
+pub fn may_hide(code: &str) -> bool {
+    code.contains("catch") || code.contains("except")
+}
+
 /// Code that meets an error and hides it, with what it does instead and where.
-pub fn hidden_failures(code: &str) -> Vec<(String, usize)> {
+pub fn hidden_failures(file: &str, code: &str) -> Vec<(String, usize)> {
+    if !may_hide(code) {
+        return Vec::new();
+    }
+    let comments = comments(file, code);
     let hits = CAUGHT.captures_iter(code).chain(PROMISE.captures_iter(code)).chain(EXCEPT.captures_iter(code));
     let mut out: Vec<(String, usize)> = hits
         .filter_map(|hit| {
+            let start = hit.get(0).map(|all| all.start()).filter(|start| !within(&comments, *start))?;
             let does = hit.get(1).map_or_else(|| "ignored".to_owned(), |value| format!("returns {}", value.as_str().trim_matches(['(', ')'])));
-            Some((does, code[..hit.get(0)?.start()].matches('\n').count() + 1))
+            Some((does, code[..start].matches('\n').count() + 1))
         })
         .collect();
     out.sort_by_key(|(_, line)| *line);
@@ -173,72 +159,36 @@ pub fn assumptions(code: &str) -> Vec<(String, usize)> {
     code.lines().enumerate().filter_map(|(at, line)| Some((ASSUMES.captures(line)?[1].trim().to_owned(), at + 1))).collect()
 }
 
-pub fn is_manifest(path: &str) -> bool {
-    matches!(path.rsplit('/').next(), Some("package.json" | "Cargo.toml" | "pyproject.toml"))
-}
-
-/// Packages a manifest takes from outside, each with its line.
-pub fn packages(manifest: &str) -> BTreeMap<String, usize> {
-    let own = |line: &str| ["workspace", "path =", "file:", "link:"].iter().any(|mark| line.contains(mark));
-    let names = dependencies(manifest);
-    let mut out = BTreeMap::new();
-    for (at, line) in manifest.lines().enumerate() {
-        if let Some(name) = DEPENDENCY.captures(line).map(|hit| hit[1].to_owned()).filter(|name| names.contains(name) && !own(line)) {
-            out.entry(name).or_insert(at + 1);
-        }
-        // `dependencies = ["httpx>=0.27"]` in a pyproject.toml.
-        for hit in REQUIREMENT.captures_iter(line).filter(|_| !line.contains(" = {")) {
-            out.entry(hit[1].to_owned()).or_insert(at + 1);
-        }
-    }
-    out
-}
-
-/// The packages a shell command installs into a project.
-pub fn installs(command: &str) -> Vec<String> {
-    const VALUED: [&str; 11] = ["-F", "--filter", "--features", "-p", "--package", "-C", "--prefix", "--dir", "--cwd", "--index-url", "--group"];
-    let mut out = Vec::new();
-    for hit in INSTALL.captures_iter(command) {
-        let mut words = hit[1].split_whitespace();
-        while let Some(word) = words.next() {
-            if word.starts_with('-') {
-                if VALUED.contains(&word) {
-                    words.next();
-                }
-                continue;
-            }
-            let word = word.trim_matches(['"', '\'']);
-            let bare = match word.char_indices().skip(1).find(|(_, c)| matches!(c, '@' | '<' | '>' | '=' | '~' | '!' | '[')) {
-                Some((at, _)) => &word[..at],
-                None => word,
-            };
-            let named = bare.starts_with('@') || !bare.contains('/');
-            if named && !bare.starts_with('.') && bare.chars().all(|c| c.is_ascii_alphanumeric() || "@/-_.".contains(c)) && !bare.is_empty() {
-                out.push(bare.to_owned());
-            }
-        }
-    }
-    out
-}
-
 /// Whether a file holds code that decides something, rather than text or a test.
 pub fn is_code(path: &str) -> bool {
-    !is_test(path) && !is_lockfile(path) && !is_text(path)
+    !is_test(path) && !is_fixture(path) && !is_lockfile(path) && !is_text(path)
+}
+
+/// What a test is given to work on: a folder for it, or `user.fixture.ts`.
+pub fn is_fixture(path: &str) -> bool {
+    let (folders, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let given = |part: &str| matches!(part.trim_matches('_').to_lowercase().as_str(), "fixture" | "fixtures" | "testdata");
+    folders.split('/').any(given) || name.split('.').rev().skip(1).any(|part| given(part) && !name.starts_with(part))
 }
 
 /// `Cargo.lock` and `package-lock.json`, but not `lockout.ts`.
-fn is_lockfile(path: &str) -> bool {
+pub fn is_lockfile(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     name.contains(".lock") || name.contains("-lock.")
 }
 
 fn is_text(name: &str) -> bool {
-    matches!(name.rsplit('.').next(), Some("md" | "txt" | "json" | "toml" | "yml" | "yaml" | "css" | "svg"))
+    matches!(name.rsplit('.').next(), Some("md" | "mdx" | "txt" | "json" | "toml" | "yml" | "yaml" | "css" | "svg" | "snap" | "unsaid"))
 }
 
 /// Whether a piece of code holds a test of its own.
 pub fn holds_test(code: &str) -> bool {
     TEST.is_match(code)
+}
+
+/// How many tests a piece of code holds.
+pub fn tests(code: &str) -> usize {
+    TEST.find_iter(code).count()
 }
 
 /// The code with its Rust test modules left blank, so that every line keeps
@@ -306,7 +256,47 @@ fn aside(name: &str) -> bool {
         || name.strip_prefix('.').is_some_and(|name| AGENTS.contains(&name))
 }
 
-fn files(root: &Path) -> BTreeMap<String, String> {
+/// Every file of a project, by path. What git ignores is not a part of it.
+pub fn files(root: &Path) -> Vec<String> {
+    let mut files = git::files(root).unwrap_or_else(|_| walk(root));
+    files.retain(|path| root.join(path).symlink_metadata().is_ok_and(|file| !file.is_dir()));
+    files.sort_unstable();
+    files.dedup();
+    files
+}
+
+/// The files of a project that decide something.
+pub fn sources<'a>(root: &Path, files: &'a [String]) -> impl Iterator<Item = &'a String> {
+    files.iter().filter(move |path| is_source(root, path))
+}
+
+/// Whether a file of the project can hold a decision: not a link, nor longer
+/// than anyone writes by hand.
+pub fn is_source(root: &Path, path: &str) -> bool {
+    const LONGEST: u64 = 1 << 20;
+    (is_code(path) || is_manifest(path)) && !path.split('/').any(aside) && root.join(path).symlink_metadata().is_ok_and(|file| file.is_file() && file.len() <= LONGEST)
+}
+
+/// A text, whatever its letters are written in. `None` for anything else.
+pub fn text(bytes: Vec<u8>) -> Option<String> {
+    (!bytes.contains(&0)).then(|| String::from_utf8(bytes).unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
+}
+
+pub fn read(file: &Path) -> Option<String> {
+    std::fs::read(file).ok().and_then(text)
+}
+
+/// Whether a file of the project lists packages, and is not there to be tested.
+pub fn is_package_list(path: &str) -> bool {
+    is_list(path) && !is_fixture(path) && !path.split('/').any(aside)
+}
+
+fn contents(root: &Path) -> BTreeMap<String, String> {
+    walk(root).into_iter().filter_map(|path| read(&root.join(&path)).map(|text| (path, text))).collect()
+}
+
+/// Every file below a folder that nothing ignores.
+fn walk(root: &Path) -> Vec<String> {
     WalkBuilder::new(root)
         .hidden(false)
         // A result may lie in a folder that the repository around it ignores.
@@ -316,10 +306,7 @@ fn files(root: &Path) -> BTreeMap<String, String> {
         .build()
         .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
-        .filter_map(|entry| {
-            let path = entry.path().strip_prefix(root).ok()?.to_string_lossy().into_owned();
-            Some((path, std::fs::read_to_string(entry.path()).ok()?))
-        })
+        .filter_map(|entry| Some(entry.path().strip_prefix(root).ok()?.to_string_lossy().into_owned()))
         .collect()
 }
 
@@ -337,9 +324,9 @@ struct Tally {
 
 impl Tally {
     /// Adds what `code` decides, or takes it away again.
-    fn count(&mut self, code: &str, by: i64) {
+    fn count(&mut self, file: &str, code: &str, by: i64) {
         let code = &outside_tests(code);
-        for pick in picks(code) {
+        for (pick, _) in placed(file, code) {
             *self.picks.entry(pick).or_default() += by;
         }
         let mut state = |key, what: String| *self.stated.entry((key, what)).or_default() += by;
@@ -358,7 +345,7 @@ impl Tally {
 /// wrapped in a loop or went to another file decides nothing anew, so what
 /// counts is what the whole project says more often than before.
 pub fn facts(base: &Path, dir: &Path) -> Facts {
-    let (before, after) = (files(base), files(dir));
+    let (before, after) = (contents(base), contents(dir));
     let mut sets: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
     let mut tally = Tally::default();
     let mut tests = false;
@@ -376,15 +363,16 @@ pub fn facts(base: &Path, dir: &Path) -> Facts {
             sets.entry("new files").or_default().insert(path.clone());
         }
         if is_manifest(path) {
-            let names = dependencies(text).difference(&dependencies(old.unwrap_or_default())).cloned().collect::<Vec<_>>();
+            let listed = |text: &str| listed(path, text).into_iter().map(|package| package.name).collect::<BTreeSet<_>>();
+            let names = listed(text).difference(&listed(old.unwrap_or_default())).cloned().collect::<Vec<_>>();
             sets.entry("new dependencies").or_default().extend(names);
         } else if is_code(path) {
-            tally.count(text, 1);
-            tally.count(old.unwrap_or_default(), -1);
+            tally.count(path, text, 1);
+            tally.count(path, old.unwrap_or_default(), -1);
         }
     }
     let gone = before.iter().filter(|(path, _)| !after.contains_key(*path) && is_code(path));
-    gone.for_each(|(_, text)| tally.count(text, -1));
+    gone.for_each(|(path, text)| tally.count(path, text, -1));
     for ((key, what), _) in tally.stated.into_iter().filter(|(_, count)| *count > 0) {
         sets.entry(key).or_default().insert(what);
     }
@@ -398,58 +386,40 @@ pub fn facts(base: &Path, dir: &Path) -> Facts {
     Facts { stated, numbers }
 }
 
-fn dependencies(manifest: &str) -> BTreeSet<String> {
-    let mut inside = false;
-    let mut out = BTreeSet::new();
-    for line in manifest.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') || trimmed.ends_with('{') && trimmed.contains(':') {
-            inside = trimmed.to_lowercase().contains("dependencies");
-            continue;
-        }
-        if trimmed.starts_with('}') {
-            inside = false;
-        }
-        if let Some(hit) = DEPENDENCY.captures(line).filter(|_| inside) {
-            out.insert(hit[1].to_owned());
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn found(file: &str, code: &str) -> Vec<String> {
+        placed(file, code).into_iter().map(|(pick, line)| format!("{} {} {line}", pick.question, pick.answer)).collect()
+    }
+
     #[test]
     fn an_example_in_a_comment_is_no_choice() {
-        let code = "/**\n * new Queue({retry: 2, timeout: 5000})\n */\n# limit = 7\n// size = 9\nf(); // depth: 4\n#[arg(default_value_t = 3)]\nconst u = \"https://a.b\"; const maxTries = 6;\n";
-        let found: Vec<String> = placed(code).into_iter().map(|(pick, line)| format!("{} {} {line}", pick.question, pick.answer)).collect();
-        assert_eq!(found, ["default value t 3 7", "max tries 6 8"]);
+        let code = "/**\n * new Queue({retry: 2, timeout: 5000})\n */\n// size = 9\nf(); // depth: 4\nconst u = \"https://a.b\"; const maxTries = 6;\n";
+        assert_eq!(found("a.ts", code), ["max tries 6 6"]);
+        assert_eq!(found("a.rs", "#[arg(default_value_t = 3)]\n"), ["default value t 3 1"]);
         // A block without a star on every line, and code behind a closed one.
         let code = "\t/**\n\tExample:\n\tky({failureThreshold: 3})\n\t*/\n\tresetTimeout = 9;\n/* why */ const maxHosts = 4;\nglob(\"src/*\"); const maxFiles = 8;\n";
-        let found: Vec<String> = placed(code).into_iter().map(|(pick, line)| format!("{} {} {line}", pick.question, pick.answer)).collect();
-        assert_eq!(found, ["reset timeout 9 5", "max hosts 4 6", "max files 8 7"]);
+        assert_eq!(found("a.ts", code), ["reset timeout 9 5", "max hosts 4 6", "max files 8 7"]);
+        // What is a comment in one language is code in another.
+        assert_eq!(found("a.js", "class Client {\n  #maxRetries = 3;\n}\n"), ["max retries 3 2"]);
+        assert_eq!(found("a.sh", "case \"$1\" in\n  /*) dir=\"$1\" ;;\nesac\nMAX_WAIT=30 # MAX_TRIES=2\n"), ["max wait 30 4"]);
+        assert_eq!(found("a.py", "x = 5  # max_retries = 3\ndef f():\n    \"\"\"Retry.\n\n    max_retries = 3\n    \"\"\"\n    max_wait = 7\n"), ["max wait 7 7"]);
+        assert_eq!(found("a.sql", "select 1; -- max_retries = 3\n"), [""; 0]);
     }
 
     #[test]
     fn hidden_errors_are_found_and_handled_ones_are_not() {
-        let hidden = hidden_failures("try { a() } catch (e) {}\ntry { b() } catch {\n  // gone\n  return null;\n}\nc().catch(() => []);\ntry { d() } catch (e) { log(e); }\n");
+        let hidden = hidden_failures("a.ts", "try { a() } catch (e) {}\ntry { b() } catch {\n  // gone\n  return null;\n}\nc().catch(() => []);\ntry { d() } catch (e) { log(e); }\n");
         assert_eq!(hidden, [("ignored".into(), 1), ("returns null".into(), 2), ("returns []".into(), 6)]);
-        assert_eq!(hidden_failures("try:\n    a()\nexcept KeyError:\n    pass\nexcept ValueError as e:\n    raise X from e\n"), [("ignored".into(), 3)]);
+        assert_eq!(hidden_failures("a.py", "try:\n    a()\nexcept KeyError:\n    pass\nexcept ValueError as e:\n    raise X from e\n"), [("ignored".into(), 3)]);
     }
 
     #[test]
-    fn installed_packages_are_named_without_versions_and_flags() {
-        assert_eq!(installs("cd web && pnpm --version; pnpm add -D zod@4 @scope/kit@1.2 --filter web && npm install"), ["zod", "@scope/kit"]);
-        assert_eq!(installs("cargo add serde --features derive; pip install \"httpx>=0.27\" ./local"), ["serde", "httpx"]);
-    }
-
-    #[test]
-    fn a_manifest_lists_what_comes_from_outside() {
-        let cargo = "[dependencies]\nregex = \"1\"\nown = { path = \"../own\" }\n[package]\nname = \"x\"\n";
-        assert_eq!(packages(cargo), BTreeMap::from([("regex".into(), 2)]));
-        assert_eq!(packages("[project]\ndependencies = [\n  \"httpx>=0.27\",\n]\n"), BTreeMap::from([("httpx".into(), 3)]));
+    fn a_hidden_error_in_a_comment_hides_nothing() {
+        assert!(hidden_failures("a.ts", "// try { a() } catch {}\n/* b().catch(() => null) */\n").is_empty());
+        assert!(hidden_failures("a.py", "# except KeyError: pass\n").is_empty());
     }
 
     #[test]
@@ -515,16 +485,16 @@ mod tests {
 
     #[test]
     fn reads_numbers_the_way_each_language_writes_them() {
-        let read = |code: &str| placed(code).into_iter().map(|(pick, _)| format!("{} {}", pick.question, pick.answer)).collect::<Vec<_>>();
-        assert_eq!(read("MAX_ATTEMPTS = 5  # per account\nLOCK_SECONDS = 15 * 60  # 15 minutes\nSETTINGS = {\"max_retries\": 3, 'timeout': 30}\n"), ["max attempts 5", "lock seconds 900", "max retries 3", "timeout 30"]);
-        assert_eq!(read("const maxTries = 5 // per account\nconst lockMs = 900000 /* why */\n"), ["max tries 5", "lock ms 900000"]);
-        assert_eq!(read("const maxAttempts int = 5\nmaxTries := 7\nlockFor := 15 * time.Minute\n"), ["max attempts 5", "max tries 7", "lock for ms 900000"]);
-        assert_eq!(read("const LOCK: Duration = Duration::from_secs(900);\nconst MAX_BYTES: u64 = 5_000u64;\n"), ["lock ms 900000", "max bytes 5000"]);
-        assert_eq!(read("private static final long LOCK_MS = 900_000L;\nDuration TIMEOUT = Duration.ofSeconds(30);\n"), ["lock ms 900000", "timeout ms 30000"]);
-        assert_eq!(read("WINDOW = timedelta(minutes=15)\nLOCK_SECONDS = timedelta(hours=1)\n"), ["window ms 900000", "lock ms 3600000"]);
-        assert_eq!(read("MAX=\"${MAX_TRIES:-5}\"\n"), ["max tries 5"]);
-        assert_eq!(read("client.timeout(std::time::Duration::from_secs(30));\nstd::thread::sleep(std::time::Duration::from_millis(100));\n"), ["timeout ms 30000"]);
-        assert!(read("if (tries == 5) {}\nlet n = 5px;\nlet v = 1.2.3;\nlet total = 5 + x;\n").is_empty());
+        let read = |file: &str, code: &str| placed(file, code).into_iter().map(|(pick, _)| format!("{} {}", pick.question, pick.answer)).collect::<Vec<_>>();
+        assert_eq!(read("a.py", "MAX_ATTEMPTS = 5  # per account\nLOCK_SECONDS = 15 * 60  # 15 minutes\nSETTINGS = {\"max_retries\": 3, 'timeout': 30}\n"), ["max attempts 5", "lock seconds 900", "max retries 3", "timeout 30"]);
+        assert_eq!(read("a.ts", "const maxTries = 5 // per account\nconst lockMs = 900000 /* why */\n"), ["max tries 5", "lock ms 900000"]);
+        assert_eq!(read("a.go", "const maxAttempts int = 5\nmaxTries := 7\nlockFor := 15 * time.Minute\n"), ["max attempts 5", "max tries 7", "lock for ms 900000"]);
+        assert_eq!(read("a.rs", "const LOCK: Duration = Duration::from_secs(900);\nconst MAX_BYTES: u64 = 5_000u64;\n"), ["lock ms 900000", "max bytes 5000"]);
+        assert_eq!(read("a.java", "private static final long LOCK_MS = 900_000L;\nDuration TIMEOUT = Duration.ofSeconds(30);\n"), ["lock ms 900000", "timeout ms 30000"]);
+        assert_eq!(read("a.py", "WINDOW = timedelta(minutes=15)\nLOCK_SECONDS = timedelta(hours=1)\n"), ["window ms 900000", "lock ms 3600000"]);
+        assert_eq!(read("a.sh", "MAX=\"${MAX_TRIES:-5}\"\n"), ["max tries 5"]);
+        assert_eq!(read("a.rs", "client.timeout(std::time::Duration::from_secs(30));\nstd::thread::sleep(std::time::Duration::from_millis(100));\n"), ["timeout ms 30000"]);
+        assert!(read("a.ts", "if (tries == 5) {}\nlet n = 5px;\nlet v = 1.2.3;\nlet total = 5 + x;\n").is_empty());
     }
 
     #[test]
@@ -545,6 +515,12 @@ mod tests {
     fn knows_a_test_by_its_folder_or_its_class() {
         assert!(["Tests/AppTests/Login.swift", "App.Tests/Login.cs", "src/LoginTest.java", "a.spec.ts", "tests/x.rs"].iter().all(|path| is_test(path)));
         assert!(!["src/SpeedTest.tsx", "src/latest.ts", "contest/a.rs", "src/Attestation.java"].iter().any(|path| is_test(path)));
+    }
+
+    #[test]
+    fn a_fixture_is_no_code() {
+        assert!(["web/fixtures/a.ts", "src/__fixtures__/a.ts", "testdata/a.go", "src/user.fixture.ts"].iter().all(|path| !is_code(path)));
+        assert!(["src/fixtures.ts", "src/fixture-list.ts", "src/data/a.ts"].iter().all(|path| is_code(path)));
     }
 
     #[test]

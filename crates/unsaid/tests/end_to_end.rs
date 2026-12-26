@@ -211,7 +211,7 @@ fn a_finished_session_shows_what_the_agent_picked() {
     assert!(!passed && said.contains("you decided 3"), "{said}");
     let gate = |extra: &str| {
         let payload = serde_json::json!({ "transcript_path": log.join("abcdef123456.jsonl"), "last_assistant_message": extra }).to_string();
-        let mut child = unsaid(&["gate"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut child = unsaid(&["gate"]).env("HOME", home.path()).env_remove("CLAUDE_CONFIG_DIR").env_remove("CODEX_HOME").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
         std::io::Write::write_all(&mut child.stdin.take().unwrap(), payload.as_bytes()).unwrap();
         String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
     };

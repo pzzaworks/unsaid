@@ -44,6 +44,17 @@ fn is_jsonl(path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension == "jsonl")
 }
 
+/// A session's log, not the journal a workflow keeps beside those of its agents.
+fn is_claude(path: &Path) -> bool {
+    is_jsonl(path) && path.file_name().is_some_and(|name| name != "journal.jsonl")
+}
+
+/// The logs of the subagents that worked for the conversation in `log`. Claude
+/// Code keeps them in a folder beside it, those of a workflow one level deeper.
+pub fn helpers(log: &Path) -> Vec<PathBuf> {
+    walk("claude", &log.with_extension("").join("subagents"), is_claude).into_iter().map(|source| source.file).collect()
+}
+
 fn rows(agent: &str, file: &Path, sql: &str) -> Vec<Source> {
     let read = || -> anyhow::Result<Vec<Source>> {
         let db = parse::open_db(file)?;
@@ -85,7 +96,7 @@ pub fn discover(roots: &[impl AsRef<Path>]) -> Vec<Source> {
     for entry in std::fs::read_dir(projects).into_iter().flatten().filter_map(Result::ok) {
         let name = entry.file_name().to_string_lossy().into_owned();
         if slugs.iter().any(|slug| name.starts_with(slug) || slug.starts_with(&name)) {
-            out.extend(walk("claude", &entry.path(), |path| is_jsonl(path) && path.file_name().is_some_and(|name| name != "journal.jsonl")));
+            out.extend(walk("claude", &entry.path(), is_claude));
         }
     }
 
@@ -206,6 +217,20 @@ pub fn map_sessions<T: Send>(roots: &[impl AsRef<Path> + Sync], map: impl Fn(&Se
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_subagents_of_a_conversation() {
+        let folder = tempfile::tempdir().unwrap();
+        let deep = folder.path().join("one/subagents/workflows/run");
+        std::fs::create_dir_all(&deep).unwrap();
+        let log = folder.path().join("one.jsonl");
+        let own = [folder.path().join("one/subagents/agent-a.jsonl"), deep.join("agent-b.jsonl")];
+        own.iter().chain([&log, &deep.join("journal.jsonl"), &folder.path().join("two.jsonl")]).for_each(|file| std::fs::write(file, "").unwrap());
+        let mut found = helpers(&log);
+        found.sort();
+        assert_eq!(found, own);
+        assert!(helpers(&folder.path().join("two.jsonl")).is_empty());
+    }
 
     #[test]
     fn relatedness_is_by_folder_not_by_prefix() {

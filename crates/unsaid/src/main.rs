@@ -1,16 +1,25 @@
 //! unsaid: the decisions your prompt left to the agent.
 
 mod agents;
+mod amount;
+mod change;
+mod comments;
 mod facts;
+mod git;
 mod init;
+mod packages;
 mod plan;
+mod report;
 mod review;
 mod run;
+mod settled;
 mod split;
 
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
 use agent_sessions::setup::{self, Moment};
@@ -19,8 +28,10 @@ use anyhow::{Context, bail};
 use clap::{Args, Parser, Subcommand};
 
 use agents::{AGENTS, Runner};
-use review::{Choice, Kind, Review};
+use report::Report;
+use review::{Choice, Kind, Project, Projects, Review, Source, UNHEARD, Witness};
 use run::{Candidate, Plan};
+use settled::{Rule, Settled};
 use split::{Attempt, Decision, Nature, Reading};
 
 #[derive(Parser)]
@@ -96,10 +107,13 @@ enum Command {
         /// A session id, or its start. The newest session that wrote code by default.
         #[arg(long)]
         session: Option<String>,
+        /// Read everything that changed since this commit or branch, whoever wrote it.
+        #[arg(long, value_name = "REF", conflicts_with = "session")]
+        since: Option<String>,
         /// Show every value, not only limits, times, sizes and money.
         #[arg(long)]
         all: bool,
-        /// Exit with 1 when the code differs from a decision in `.unsaid`.
+        /// Hold the whole code to `.unsaid`. Exits with 0 when it is kept, 1 when the code differs, 2 when there is nothing to look at.
         #[arg(long)]
         check: bool,
         #[arg(long, default_value = ".")]
@@ -119,7 +133,7 @@ enum Command {
     },
     /// Keep decisions in `.unsaid`, so that `review` stays silent until the code differs.
     Settle {
-        /// For example `"max attempts = 5"`.
+        /// For example `"max attempts = 5"`, `"limit in src/ = 20"`, `"package zod = no"` or `"file .github/workflows = no"`.
         #[arg(required = true)]
         decisions: Vec<String>,
         #[arg(long, default_value = ".")]
@@ -234,26 +248,36 @@ fn start() -> anyhow::Result<ExitCode> {
             let candidates = results.iter().map(candidate).collect::<anyhow::Result<Vec<_>>>()?;
             show(&read(&candidates, &look.probes, &prompt), &look.format)?;
         }
-        Command::Review { session, all, check, repo, json, markdown } => {
-            let repo = repo.canonicalize()?;
-            let Some(review) = newest(&repo, session.as_deref())? else {
-                if let Some(id) = session {
-                    bail!("no session {id} left a decision in the code of {}", repo.display());
-                }
-                if json {
-                    println!("null");
-                }
-                eprintln!("no session left a decision in the code of {}", repo.display());
-                return Ok(ExitCode::SUCCESS);
+        Command::Review { session, since, all, check, repo, json, markdown } => {
+            let project = Arc::new(Project::open(&repo.canonicalize()?)?);
+            let place = project.root().display().to_string();
+            let settled = !project.settled.is_empty();
+            let held = check.then(|| settled::hold(&project));
+            let review = match &since {
+                Some(commit) => Some(changed(&project, commit)?),
+                None => newest(&project, session.as_deref()),
             };
-            if json {
-                println!("{}", serde_json::to_string_pretty(&review)?);
-            } else if markdown {
-                print!("{}", page(&review, all));
-            } else {
-                report(&review, all);
+            if review.is_none() {
+                if let Some(id) = session {
+                    bail!("no session {id} left a decision in the code of {place}");
+                }
+                if check && !settled {
+                    bail!("nothing to check: {place} has no decision in `.unsaid`, and no session left one in its code");
+                }
+                eprintln!("no session left a decision in the code of {place}");
+            } else if check && !settled {
+                eprintln!("nothing is settled in `.unsaid` yet");
             }
-            if check && review.choices.iter().any(|choice| choice.settled.is_some()) {
+            let report = Report { review, held };
+            let empty = report.review.is_none() && report.held.is_none();
+            if json {
+                println!("{}", if empty { "null".to_owned() } else { serde_json::to_string_pretty(&report)? });
+            } else if markdown && !empty {
+                print!("{}", report.page(all));
+            } else if !empty {
+                report.print(all);
+            }
+            if check && !report.differs().is_empty() {
                 return Ok(ExitCode::FAILURE);
             }
         }
@@ -268,9 +292,11 @@ fn start() -> anyhow::Result<ExitCode> {
             }
         }
         Command::Settle { decisions, repo } => {
-            let read = |line: &String| review::entry(line).with_context(|| format!("write `{line}` as `name = value`"));
-            let entries = decisions.iter().map(read).collect::<anyhow::Result<Vec<_>>>()?;
-            println!("kept in {}", review::settle(&hook::project(&repo.canonicalize()?), entries)?.display());
+            let repo = hook::project(&repo.canonicalize()?);
+            let read = |line: &String| Rule::read(line, &repo).with_context(|| format!("write `{line}` as `name = value`"));
+            let rules = decisions.iter().map(read).collect::<anyhow::Result<Vec<_>>>()?;
+            println!("kept in {}", settled::settle(&repo, &rules)?.display());
+            rules.iter().filter_map(Rule::limits).for_each(|limits| println!("{limits}"));
         }
         Command::Init { project, remove } => {
             let root = init::root(project)?;
@@ -287,25 +313,48 @@ fn start() -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The review of one session: the newest that wrote code here, or the one asked for.
-fn newest(repo: &Path, id: Option<&str>) -> anyhow::Result<Option<Review>> {
-    let (given, settled) = (review::instructions(repo), review::settled(&hook::project(repo))?);
+/// Goes through the conversations that may have touched a project, each with its subagents.
+fn conversations<T: Send>(repo: &Path, wanted: impl Fn(&Session) -> bool + Sync, read: impl Fn(&Session, &[Session]) -> Option<T> + Sync) -> Vec<T> {
     let logs: Vec<PathBuf> = agent_sessions::discover(&[repo]).into_iter().map(|source| source.file).collect();
     let (found, _) = agent_sessions::map_sessions(&[repo], |session| {
         // A subagent hears from another agent, so its log is read with the conversation it worked for.
-        if session.sidechain || !id.is_none_or(|id| session.id.starts_with(id)) {
+        if session.sidechain || !wanted(session) {
             return None;
         }
         let log = logs.iter().find(|log| log.file_stem().is_some_and(|stem| stem == session.id.as_str()));
-        review::review(session, &log.map(|log| helpers(log)).unwrap_or_default(), repo, &given, &settled)
+        read(session, &log.map(|log| helpers(log)).unwrap_or_default())
     });
-    Ok(found.into_iter().max_by(|a, b| a.at.cmp(&b.at)))
+    found
 }
 
-/// The subagents that worked for the conversation in `log`. Claude Code keeps their logs in a folder beside it.
+/// The review of one session: the newest that wrote code here, or the one asked for.
+fn newest(project: &Arc<Project>, id: Option<&str>) -> Option<Review> {
+    let asked = |session: &Session| id.is_none_or(|id| session.id.starts_with(id));
+    let found = conversations(project.root(), asked, |session, side| {
+        let (review, trace) = review::review(session, side, &mut Projects::one(Arc::clone(project)))?;
+        Some((review::ended(session), review, trace))
+    });
+    let (at, mut review, trace) = found.into_iter().max_by(|(a, ..), (b, ..)| a.cmp(b))?;
+    if let Source::Session { covers, .. } = &mut review.source {
+        *covers = change::covers(project, at.as_deref(), &trace);
+    }
+    Some(review)
+}
+
+/// The review of everything that changed since a commit, explained by the sessions on this machine.
+fn changed(project: &Arc<Project>, commit: &str) -> anyhow::Result<Review> {
+    let change = change::since(project, commit)?;
+    let witnesses = conversations(project.root(), |_| true, |session, side| {
+        let trace = review::trace(session, side, &mut Projects::one(Arc::clone(project))).into_iter().next()?;
+        let recent = review::ended(session).is_some_and(|at| at >= change.at);
+        Some(Witness { session: session.id.clone(), trace, recent })
+    });
+    Ok(review::explain(project, change.since, change.tested, change.fresh, &witnesses))
+}
+
+/// The subagents that worked for the conversation in `log`.
 fn helpers(log: &Path) -> Vec<Session> {
-    let files = std::fs::read_dir(log.with_extension("").join("subagents")).into_iter().flatten().filter_map(Result::ok).map(|entry| entry.path());
-    files.filter(|file| file.extension().is_some_and(|extension| extension == "jsonl")).filter_map(|file| parse::claude(&file).ok()).collect()
+    agent_sessions::helpers(log).iter().filter_map(|file| parse::claude(file).ok()).collect()
 }
 
 /// Agents whose transcript a stop hook can read.
@@ -332,20 +381,39 @@ fn nudge(agent: &str, payload: &str) -> anyhow::Result<Option<String>> {
     }
     let payload: serde_json::Value = serde_json::from_str(payload).context("the hook payload is not JSON")?;
     let folder = payload["cwd"].as_str().or_else(|| payload["workspace_roots"][0].as_str()).unwrap_or(".");
-    let settled = review::settled(&hook::project(Path::new(folder)))?;
-    // The file comes with the repository, so only short answers get through,
-    // not a page of someone's instructions.
-    let mut lines: Vec<String> = settled.iter().map(|(question, answer)| format!("- {question} = {answer}")).filter(|line| line.len() <= 100).collect();
-    if lines.is_empty() {
-        return Ok(None);
-    }
+    let settled = Settled::open(&hook::project(Path::new(folder)))?;
+    let mut lines: Vec<String> = settled.rules().iter().map(|rule| format!("- {rule}")).filter(|line| brief(line)).collect();
     if lines.len() > MOST {
         let more = lines.len() - MOST;
         lines.truncate(MOST);
         lines.push(format!("- and {more} more in `.unsaid`"));
     }
-    let text = format!("This project keeps these decisions in `.unsaid`. Hold the code you write to them, and ask the user before you use another answer:\n{}", lines.join("\n"));
+    let own = (!lines.is_empty()).then(|| format!("This project keeps these decisions in `.unsaid`. Hold the code you write to them. Ask the user before you use another answer, and keep what they choose with `unsaid settle \"name = value\"`:\n{}", lines.join("\n")));
+    let text = own.into_iter().chain(below(Path::new(folder))).collect::<Vec<_>>().join("\n");
+    if text.is_empty() {
+        return Ok(None);
+    }
     Ok(Some(agent_sessions::reply::reply(agent, &payload, &text)))
+}
+
+/// Whether a text from `.unsaid` may be passed on to an agent. The file comes
+/// with the repository, so only short answers get through, not a page of
+/// someone's instructions.
+fn brief(text: &str) -> bool {
+    text.len() <= 100
+}
+
+/// Names the repositories directly in a folder that keep decisions, for an agent that starts above them.
+fn below(folder: &Path) -> Option<String> {
+    const MOST: usize = 10;
+    let keeps = |dir: &PathBuf| dir.join(".git").exists() && Settled::open(dir).is_ok_and(|settled| !settled.is_empty());
+    let folders = std::fs::read_dir(folder).ok()?.filter_map(Result::ok).map(|entry| entry.path()).filter(keeps);
+    let mut names: Vec<String> = folders.filter_map(|dir| Some(format!("`{}`", dir.file_name()?.to_str()?))).filter(|name| name.len() <= 100 && !name.contains(char::is_control)).collect();
+    names.sort_unstable();
+    let more = names.len().saturating_sub(MOST);
+    names.truncate(MOST);
+    let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+    (!names.is_empty()).then(|| format!("These projects in this folder keep decisions in a file called `.unsaid`: {}{more}. Read that file before you write code in one of them, and hold the code to it.", names.join(", ")))
 }
 
 /// Reads a stop hook's payload. The answer sends the agent back once, to say
@@ -363,94 +431,40 @@ fn gate(payload: &str) -> anyhow::Result<Option<String>> {
     if let Some(last) = payload["last_assistant_message"].as_str() {
         session.events.push(Event { cwd: None, at: None, kind: EventKind::Agent(last.to_owned()) });
     }
-    let repo = hook::project(session.cwd.as_deref().unwrap_or(Path::new(".")));
-    let Some(review) = review::review(&session, &helpers(&file), &repo, &review::instructions(&repo), &review::settled(&repo)?) else { return Ok(None) };
+    let home = hook::project(session.cwd.as_deref().unwrap_or(Path::new(".")));
+    let reviews = review::reviews(&session, &helpers(&file), &mut Projects::around(Project::open_anyway(&home)));
     // Agents hide errors often, so naming each would be noise. Those are for `review`.
     let telling = |choice: &Choice| matches!(choice.kind, Kind::Value | Kind::Package) && choice.rule && !choice.mentioned;
-    let open: Vec<&Choice> = review.choices.iter().filter(|choice| choice.settled.is_some() || telling(choice)).collect();
+    let mut open: Vec<(&Path, &Choice)> = reviews.iter().flat_map(|(root, review)| review.choices.iter().map(|choice| (root.as_path(), choice))).collect();
+    // What you answered after the agent named it is not brought up again.
+    open.retain(|(_, choice)| if choice.settled.is_some() { !choice.answered } else { telling(choice) });
     if open.is_empty() {
         return Ok(None);
     }
+    open.sort_by_key(|(_, choice)| choice.settled.is_none());
+    // Paths start where the agent did, so that two projects are told apart.
+    let shown = |root: &Path, file: &str| {
+        let file = root.join(file);
+        file.strip_prefix(&home).unwrap_or(&file).display().to_string()
+    };
     let mut lines: Vec<String> = open
         .iter()
         .take(MOST)
-        .map(|choice| {
-            let earlier = choice.settled.as_ref().map(|answer| format!(", but the user decided {answer}")).unwrap_or_default();
-            format!("- {choice} in {}:{}{earlier}", choice.file, choice.line)
+        .map(|(root, choice)| {
+            let earlier = choice.settled.as_ref().map(|answer| if brief(answer) { format!(", but the user decided {answer}") } else { ", but `.unsaid` says something else".to_owned() }).unwrap_or_default();
+            format!("- {choice} in {}:{}{earlier}", shown(root, &choice.file), choice.line)
         })
         .collect();
     if open.len() > MOST {
         // The agent may stand in a subfolder.
-        let folder = repo.display().to_string().replace('\'', r"'\''");
-        lines.push(format!("- and {} more; `unsaid review --repo '{folder}'` lists them all", open.len() - MOST));
+        let folders: BTreeSet<String> = open[MOST..].iter().map(|(root, _)| format!("`unsaid review --repo '{}'`", root.display().to_string().replace('\'', r"'\''"))).collect();
+        lines.push(format!("- and {} more; {} lists them all", open.len() - MOST, folders.into_iter().collect::<Vec<_>>().join(" and ")));
     }
     let reason = format!(
-        "You made these choices and the user has not heard about them. Name each one in one short closing message, so the user can change it. Correct only those the user decided otherwise; leave the rest of the code as it is.\n{}",
+        "{UNHEARD} Name each one in one short closing message, so the user can change it. Correct only those the user decided otherwise, unless the user has asked for the new value since; leave the rest of the code as it is.\n{}",
         lines.join("\n")
     );
     Ok(Some(serde_json::json!({ "decision": "block", "reason": reason }).to_string()))
-}
-
-/// The review for the people who read the pull request.
-fn page(review: &Review, all: bool) -> String {
-    let cell = |text: &str| text.replace('|', "\\|").replace('`', "'");
-    let mut out = String::from("### What the agent decided\n\n");
-    let shown: Vec<&Choice> = review.choices.iter().filter(|choice| all || choice.rule || choice.settled.is_some()).collect();
-    let hidden = review.choices.len() - shown.len();
-    if shown.is_empty() && hidden == 0 {
-        out.push_str("Nothing that was not asked for.\n");
-    } else if !shown.is_empty() {
-        out.push_str("Nobody asked for these. Is each one what you want?\n\n| Decision | Where | |\n| --- | --- | --- |\n");
-    }
-    for choice in shown {
-        let note = match &choice.settled {
-            Some(answer) => format!("the project settled on `{}`", cell(answer)),
-            None if choice.mentioned => "named by the agent".into(),
-            None => "not named by the agent".into(),
-        };
-        out.push_str(&format!("| `{}` | `{}:{}` | {note} |\n", cell(&choice.to_string()), cell(&choice.file), choice.line));
-    }
-    if hidden > 0 {
-        let gap = if out.ends_with("\n\n") { "" } else { "\n" };
-        out.push_str(&format!("{gap}{hidden} smaller {} left out; `unsaid review --all` lists them.\n", if hidden == 1 { "choice" } else { "choices" }));
-    }
-    if !review.tested {
-        out.push_str("\nNo test was written.\n");
-    }
-    out + &format!("\n<sub>From the log of session `{}`, by [Unsaid](https://unsaid.pzza.works)</sub>\n", short(&review.session))
-}
-
-/// The start of a session's id, as `--session` takes it. Only a random id is
-/// told apart by its start; ids made from the time share theirs.
-fn short(id: &str) -> &str {
-    let random = id.len() == 36 && id.as_bytes()[14] == b'4' && id.chars().all(|c| c == '-' || c.is_ascii_hexdigit());
-    if random { &id[..8] } else { id }
-}
-
-fn report(review: &Review, all: bool) {
-    let (shown, hidden): (Vec<&Choice>, Vec<&Choice>) = review.choices.iter().partition(|choice| all || choice.rule || choice.settled.is_some());
-    println!("{} {}: {} from you, {} from the project, {} decided by the agent\n", review.agent, short(&review.session), review.told, review.read, review.choices.len());
-    let part = |title: &str, wanted: &dyn Fn(&Choice) -> bool| {
-        let rows: Vec<&&Choice> = shown.iter().filter(|choice| wanted(choice)).collect();
-        if rows.is_empty() {
-            return;
-        }
-        println!("{title}");
-        for choice in rows {
-            let earlier = choice.settled.as_ref().map(|answer| format!("  you decided {answer}")).unwrap_or_default();
-            println!("  {:<44} {}:{}{earlier}", choice.to_string(), choice.file, choice.line);
-        }
-        println!();
-    };
-    part("Not what you decided", &|choice| choice.settled.is_some());
-    part("Decided, and never mentioned to you", &|choice| choice.settled.is_none() && !choice.mentioned);
-    part("Decided, and mentioned", &|choice| choice.settled.is_none() && choice.mentioned);
-    if !review.tested {
-        println!("No test was written");
-    }
-    if !hidden.is_empty() {
-        println!("{} smaller left out, see all with --all", hidden.len());
-    }
 }
 
 /// Runs a plan and reads the decisions each attempt stated.
@@ -484,7 +498,7 @@ fn ready(agents: &[String], times: usize, repo: &Path, plan: bool) -> anyhow::Re
         bail!("one attempt cannot disagree; add an agent or use -n 2");
     }
     let (repo, folder) = run::top(&repo)?;
-    let open = run::uncommitted(&repo);
+    let open = git::uncommitted(&repo);
     if open > 0 {
         eprintln!("the copies hold the last commit, without your {open} uncommitted {}", if open == 1 { "file" } else { "files" });
     }
