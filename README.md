@@ -72,11 +72,18 @@ You tell an agent that support wants a lockout after 3 wrong passwords. A week l
 
 Unsaid reads it. Every new session starts with what you typed in the earlier ones of the same project, newest last, so a rule that you changed counts as you changed it.
 
+What makes it work:
+
+- **Nobody has to decide what matters.** An agent's own memory keeps what the agent took for important. Unsaid keeps what you typed.
+- **The latest word wins.** Your words arrive in the order you said them, so 45 minutes beats the 20 from last week.
+- **The old rule comes with the new request.** When there is too much to tell at the start, the rule you need arrives as you ask for something it belongs to.
+- **The same for every agent.** What you told Claude Code holds in OpenCode too, because both read it from the same place.
+
 Some things you never said to anyone. An agent settles those alone, and the next run may settle them another way. `unsaid review` names them from the session itself, and `unsaid ask` shows which questions your prompt left open.
 
 ## Features
 
-- **Remembers what you said.** After `unsaid init`, every session and subagent starts with your own words from earlier sessions. Rules that sound lasting come first, and what does not fit is found with `unsaid said <words>`.
+- **Remembers what you said.** After `unsaid init`, every session and subagent starts with your own words from earlier sessions. Rules that sound lasting come first. What does not fit comes along with the request it belongs to, or is found with `unsaid said <words>`.
 - **Nothing to maintain.** It reads the logs your agents keep anyway. `unsaid said --forget <words>` takes something back.
 - **Your words only.** What an agent claims you said does not count. Pasted text and code are left out, and so is what looks like a password or a key.
 - **After the work.** `unsaid review` reads a finished session and separates what you said, what the project already had and what the agent decided alone: limits, times, sizes, new packages, hidden errors and written assumptions. Subagents included.
@@ -160,7 +167,7 @@ unsaid ask "Add retries to the client" --agents claude,codex -n 3 --brief
 
 `unsaid said` reads every session that your agents have on disk for this project, its other worktrees included. A session started in a folder above counts for what it did here.
 
-The start of a session has room for about 9,000 characters. Messages that sound lasting go first: those with a number or with words such as "always", "never" and "from now on", in several languages. The rest is filled with the newest ones, and a long message is shortened. The agent is told how to look up the others.
+The start of a session has room for about 9,000 characters. Messages that sound lasting go first: those with a number or with words such as "always", "never" and "from now on", in several languages. The rest is filled with the newest ones, and a long message is shortened. The others are compared with each request: those that share its less common words, or their translation, come along with it. The agent is also told how to look them up.
 
 Your words stay on your machine and go only to the agent you start. Messages that hold something like a key, a token or a password lose that part. This works by pattern, so read `unsaid said` once before you share a machine or a recording.
 
@@ -310,6 +317,15 @@ Tested end to end with twenty of them, Claude Code, Codex and OpenCode included;
 Your messages are what you typed, also while the agent was working, what you chose when it asked, and what you wrote when you turned a call down. Summaries, reports of helpers and answers of hooks stand in the same place in a log, and are not your word. Instruction files are those of the project, `CLAUDE.md` and `AGENTS.md` in the folders above it up to your home folder, and the global ones of Claude Code, Codex and Gemini. Those outside the project count only where they call a value by its full name: "stop a command after 3 attempts" does not approve `MAX_RETRIES = 3`. Unsaid only reads them.
 
 ## Results
+
+A small web shop with three pasts of 200 messages each and 17 rules somewhere in between. New sessions got twelve jobs that need one of them. We ran the code and looked for the rules, with the agent's own memory on wherever there is one:
+
+| | Without | With |
+| --- | --- | --- |
+| Rules kept, Opus 5.6 | 238 of 253 | 253 of 253 |
+| Rules kept, DeepSeek V4.1 Flash | 9 of 23 | 23 of 23 |
+
+Opus lost the same three rules every time, in the one past where its memory had no note of them. A session with it cost $0.16 with Unsaid and $0.13 without. In nine other projects with 300 messages, the rule that a request needs reached the agent in 576 of 675 cases. Full write-up: [Said in passing](https://unsaid.pzza.works/research/said-in-passing).
 
 Ten short sessions with Opus 5.6 on a small login server. In most of them we dropped a rule on the way, while asking for something else: 14 characters for a password, 3 tries and then 10 minutes, 45 minutes for a reset link after it had been 20. Then new sessions built four features, three times each, and we started every server and tried the rules:
 
