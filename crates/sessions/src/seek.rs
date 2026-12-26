@@ -81,10 +81,10 @@ impl Request {
         if asked.len() < 3 {
             return None;
         }
-        // A word in many texts says what the project is about, not what this request is.
-        let common = (before.len() / 12).max(6);
         let of = |word: &String| before.iter().filter(|words| words.contains(word)).count();
-        let value = |count: usize| (before.len() as f64 / count as f64).ln().max(0.5);
+        // A word of every third text says what the project is about. A rarer one still tells two of them apart.
+        let common = (before.len() / 3).max(6);
+        let value = |count: usize| (before.len() as f64 / count as f64).ln();
         let words = asked.into_iter().map(|word| (of(&word), word)).filter(|(count, _)| (1..=common).contains(count)).map(|(count, word)| (word, value(count)));
         Some(Self { words: words.collect() })
     }
