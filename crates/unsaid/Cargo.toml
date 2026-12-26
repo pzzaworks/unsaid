@@ -1,6 +1,6 @@
 [package]
 name = "unsaid"
-version = "0.4.0"
+version = "0.5.0"
 description = "Shows what a coding agent decided for you: limits, packages and hidden errors you never asked for"
 repository = "https://github.com/pzzaworks/unsaid"
 homepage = "https://unsaid.pzza.works"
@@ -14,7 +14,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-agent-sessions = { package = "pzzaworks-agent-sessions", version = "0.3.0", path = "../sessions" }
+agent-sessions = { package = "pzzaworks-agent-sessions", version = "0.4.0", path = "../sessions" }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 ignore = "0.4.35"
