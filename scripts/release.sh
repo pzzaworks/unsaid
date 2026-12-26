@@ -25,7 +25,8 @@ step() { echo "==> $*"; }
 for tool in docker gh jq npm rustup; do command -v "$tool" >/dev/null || stop "$tool is not installed"; done
 docker info >/dev/null 2>&1 || stop "Docker is not running"
 
-TOOL=$(jq -r '.name | sub(".*/"; "")' npm/package.json)
+TOOL=$(jq -r '.bin | keys[0]' npm/package.json)
+PACKAGE=$(jq -r .name npm/package.json) # npm may know the tool by another name
 REPO="pzzaworks/$TOOL"
 CRATES=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | "\(.name) \(.version)"')
 VERSION=$(awk -v name="$TOOL" '$1 == name { print $2 }' <<<"$CRATES")
@@ -123,7 +124,7 @@ DOCKERFILE
   jq --arg version "$VERSION" --argjson sums "$(jq -Rn '[inputs | split("  ") | { (.[1]): .[0] }] | add' "$WORK/out/SHA256SUMS")" \
     '.version = $version | .checksums = $sums' "$WORK/src/npm/package.json" > "$WORK/npm/package.json"
   (cd "$WORK/out" && npm pack --silent --ignore-scripts "$WORK/npm" >/dev/null)
-  [ "$(tar -tzf "$WORK/out/pzzaworks-$TOOL-$VERSION.tgz" | LC_ALL=C sort | tr '\n' ' ')" = "package/LICENSE package/README.md package/package.json package/run.mjs " ] ||
+  [ "$(tar -tzf "$WORK/out/$PACKAGE-$VERSION.tgz" | LC_ALL=C sort | tr '\n' ' ')" = "package/LICENSE package/README.md package/package.json package/run.mjs " ] ||
     stop "the npm package holds files it should not"
 
   local missing
@@ -182,8 +183,8 @@ else
 fi
 
 step "npm"
-package="$WORK/out/pzzaworks-$TOOL-$VERSION.tgz"
-if [ "$(curl -s -o /dev/null -m 20 -w '%{http_code}' "https://registry.npmjs.org/@pzzaworks%2f$TOOL/$VERSION")" = 200 ]; then
+package="$WORK/out/$PACKAGE-$VERSION.tgz"
+if [ "$(curl -s -o /dev/null -m 20 -w '%{http_code}' "https://registry.npmjs.org/$PACKAGE/$VERSION")" = 200 ]; then
   echo "has $VERSION"
 else
   npm publish "$package" --access public --ignore-scripts || LEFT+=("npm: npm login, then run this again")

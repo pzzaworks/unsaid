@@ -80,7 +80,7 @@ Run the prompt several times and the answers show which questions those were. Yo
 With Node.js 20 or newer, on macOS or Linux:
 
 ```bash
-npm install -g @pzzaworks/unsaid
+npm install -g unsaid
 ```
 
 With Homebrew:
@@ -95,7 +95,7 @@ Or with Rust 1.90 or newer:
 cargo install unsaid
 ```
 
-To try it once, `npx @pzzaworks/unsaid review` is enough.
+To try it once, `npx unsaid review` is enough.
 
 Unsaid starts the agents you have installed and signed in to. It has no account or server of its own.
 
