@@ -318,14 +318,15 @@ Your messages are what you typed, also while the agent was working, what you cho
 
 ## Results
 
-A small web shop with three pasts of 200 messages each and 17 rules somewhere in between. New sessions got twelve jobs that need one of them. We ran the code and looked for the rules, with the agent's own memory on wherever there is one:
+A small web shop with nine pasts of 200 messages each and 17 rules somewhere in between. New sessions got twelve jobs that need one of them. We ran the code and looked for the rules, with the agent's own memory turned on and without one:
 
 | | Without | With |
 | --- | --- | --- |
-| Rules kept, Opus 5.6 | 238 of 253 | 253 of 253 |
-| Rules kept, DeepSeek V4.1 Flash | 9 of 23 | 23 of 23 |
+| Rules kept, Opus 5.6, its own memory on | 372 of 391 | 392 of 392 |
+| Rules kept, Opus 5.6, that memory off | 34 of 207 | 207 of 207 |
+| Rules kept, DeepSeek V4.1 Flash, has none | 9 of 23 | 23 of 23 |
 
-Opus lost the same three rules every time, in the one past where its memory had no note of them. A session with it cost $0.16 with Unsaid and $0.13 without. In nine other projects with 300 messages, the rule that a request needs reached the agent in 576 of 675 cases. Full write-up: [Said in passing](https://unsaid.pzza.works/research/said-in-passing).
+With its memory on, Opus lost rules in two of the nine pasts, always those of which that memory had no note. A session with it cost $0.16 with Unsaid and $0.13 without. In nine other projects with 100, 300 or 600 messages, the rule that a request needs reached the agent in 27,567 of 30,375 cases. Full write-up: [Said in passing](https://unsaid.pzza.works/research/said-in-passing).
 
 Ten short sessions with Opus 5.6 on a small login server. In most of them we dropped a rule on the way, while asking for something else: 14 characters for a password, 3 tries and then 10 minutes, 45 minutes for a reset link after it had been 20. Then new sessions built four features, three times each, and we started every server and tried the rules:
 
