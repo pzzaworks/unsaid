@@ -1,5 +1,5 @@
 {
-  "name": "unsaid",
+  "name": "unsaid-cli",
   "version": "0.0.0",
   "description": "Shows what a coding agent decided for you: limits, packages and hidden errors you never asked for",
   "license": "MIT",
