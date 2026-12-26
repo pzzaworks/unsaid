@@ -324,6 +324,7 @@ A small web shop with nine pasts of 200 messages each and 17 rules somewhere in 
 | --- | --- | --- |
 | Rules kept, Opus 5.6, its own memory on | 372 of 391 | 392 of 392 |
 | Rules kept, Opus 5.6, that memory off | 34 of 207 | 207 of 207 |
+| Rules kept, Qwen4 Max, has none | 3 of 23 | 23 of 23 |
 | Rules kept, DeepSeek V4.1 Flash, has none | 9 of 23 | 23 of 23 |
 
 With its memory on, Opus lost rules in two of the nine pasts, always those of which that memory had no note. A session with it cost $0.16 with Unsaid and $0.13 without. In nine other projects with 100, 300 or 600 messages, the rule that a request needs reached the agent in 27,567 of 30,375 cases. Full write-up: [Said in passing](https://unsaid.pzza.works/research/said-in-passing).
