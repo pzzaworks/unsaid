@@ -43,11 +43,11 @@ Across several agents, the same question looks like this:
 Shared by most attempts, and not in your prompt
 
 tests: none  (8 of 8)
-account, email max attempts, max, max account attempts: 5  (8 of 8)
-account window ms, failure window ms, lock ms, lockout ms: 900000 (15 minutes)  (8 of 8)
+max failures: 5  (8 of 8)
+lock ms, lockout ms: 900000 (15 minutes)  (8 of 8)
 ```
 
-Real output, shortened, from the [login experiment](#results). The prompt asked for a login lockout and said nothing about how many tries or how long. All eight attempts chose 5 tries and 15 minutes.
+Real output, shortened, from the [login experiment](#results). The prompt asked for a login lockout and said nothing about how many tries or how long. Opus 5.6 wrote it eight times and chose 5 tries and 15 minutes every time.
 
 ## Contents
 
@@ -278,8 +278,6 @@ unsaid plan "Add retries to fetchUser in client.mjs when the request fails" \
 
 A split or a shared answer is claimed only for questions the agents named alike. Answers in different words are listed side by side for you to judge, and a question that one agent alone raised is listed as that. A plan is what an agent says it would do. What it really does is what `ask` reads.
 
-On one small repository, with Claude Code on Haiku and OpenCode on GLM 5.3 Flash one after the other, three plans of this prompt took 17 to 21 seconds, and one `ask` took 50.
-
 After the work, a stop hook reads what the agent wrote. If it picked a limit, a time or a package that neither you nor the project gave, and did not tell you, it is sent back once to say so. It also hears when the code differs from what you settled, unless you asked for that very value. Once the agent has told you and you wrote again, it is not brought up a second time. Each file is held to the `.unsaid` of the repository it lies in, wherever the agent was started. A repository outside that folder counts only if it keeps decisions, or is another working tree of the same one.
 
 Every session starts with what you said in earlier ones. If you want a rule checked as well, or shared with others, settle it: the decisions in `.unsaid` are told at the start too, and the code is held to them afterwards. It is asked to keep your new answers with `unsaid settle`. Started in a folder with repositories directly in it, the agent hears which of them keep decisions, and reads the file before it writes there.
@@ -292,7 +290,7 @@ unsaid init --project             # the skill only, for this project
 unsaid init --remove
 ```
 
-The stop hook goes to Claude Code and Codex, if they are installed. Run `init` again after an update from 0.4.2 or older, so that subagents hear it too. The start hook also goes to OpenCode, Gemini, Qwen, Droid, CodeBuddy, Cursor and Copilot. The skill is one short file, written to `.claude/skills/unsaid/SKILL.md`, for Claude Code, and to `.agents/skills/unsaid/SKILL.md`, which Codex, OpenCode, Gemini and Copilot read. The skill tells an agent to run `unsaid plan` when a request leaves something consequential open, and to ask you before it writes code. Unsaid never touches a file it did not write, and an agent inside a run cannot start another one.
+The stop hook goes to Claude Code and Codex, if they are installed. If you ran `init` before version 0.5, run it again, so that subagents hear it too. The start hook also goes to OpenCode, Gemini, Qwen, Droid, CodeBuddy, Cursor and Copilot. The skill is one short file, written to `.claude/skills/unsaid/SKILL.md`, for Claude Code, and to `.agents/skills/unsaid/SKILL.md`, which Codex, OpenCode, Gemini and Copilot read. The skill tells an agent to run `unsaid plan` when a request leaves something consequential open, and to ask you before it writes code. Unsaid never touches a file it did not write, and an agent inside a run cannot start another one.
 
 ## Supported agents
 
@@ -343,7 +341,16 @@ And when nothing is settled, you should at least hear what it chose. In two task
 
 In four other tasks, with fewer limits to choose, it kept back one of 19. Full write-up: [It mostly tells you](https://unsaid.pzza.works/research/already-told).
 
-The same model also differs from itself. Four Opus 5.6 sessions with one of these prompts part on 13 questions in `unsaid compare`: how many files at once, how many attempts, how long an upload is kept. And two attempts with the same numbers can still behave differently: [Same numbers, different code](https://unsaid.pzza.works/research/same-numbers) and [The part you left out](https://unsaid.pzza.works/research/left-out).
+The same model also differs from itself. Four Opus 5.6 sessions with one of these prompts part on 13 questions in `unsaid compare`: how many files at once, how many attempts, how long an upload is kept.
+
+What a prompt forgets, a strong model may leave open every time. Asked for a login lockout, Opus 5.6 wrote eight servers that all let one address try the same password on account after account. With two lines in `.unsaid` and the same prompt:
+
+| | Without | With |
+| --- | --- | --- |
+| Servers that stop the address | 0 of 8 | 8 of 8 |
+| Servers that lock the account | 8 of 8 | 8 of 8 |
+
+Settle both. With the line about the address alone, six of eight no longer locked the account. Full write-up: [The part you left out](https://unsaid.pzza.works/research/left-out).
 
 ## When to use it
 
@@ -354,7 +361,7 @@ Use Unsaid before a prompt that matters: one you will reuse, hand to somebody el
 ## Documentation
 
 - [Guide](https://unsaid.pzza.works/guide): every command, and the settings for each agent
-- [House rules](https://unsaid.pzza.works/research/house-rules) and [The part you left out](https://unsaid.pzza.works/research/left-out): the experiments behind the results
+- [Said in passing](https://unsaid.pzza.works/research/said-in-passing), [House rules](https://unsaid.pzza.works/research/house-rules) and [The part you left out](https://unsaid.pzza.works/research/left-out): the experiments behind the results
 
 ## Development
 
