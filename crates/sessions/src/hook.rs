@@ -99,7 +99,7 @@ pub fn moment(agent: &str, payload: &Value) -> Option<Session> {
     let call = EventKind::Call { id: "now".into(), name: record["name"].as_str()?.to_owned(), input: record["input"].clone() };
     let answer = EventKind::Result { call: "now".into(), text: record["text"].as_str().unwrap_or_default().to_owned(), error: record["error"] == true };
     let events = [call, answer].map(|kind| Event { cwd: cwd.clone(), at: None, kind });
-    Some(Session { agent: agent.to_owned(), id: "now".into(), cwd, sidechain: false, events: events.into() })
+    Some(Session { agent: agent.to_owned(), id: "now".into(), conversation: None, cwd, sidechain: false, events: events.into() })
 }
 
 /// The project a folder belongs to: the nearest one above it with a `.git`,

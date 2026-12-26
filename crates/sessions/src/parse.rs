@@ -104,13 +104,16 @@ impl Log {
 /// Claude Code: one record per content block, results inside user records.
 pub fn claude(file: &Path) -> anyhow::Result<Session> {
     let mut log = Log::new();
-    let mut sidechain = false;
+    let (mut sidechain, mut conversation) = (false, None);
     for record in records(file)? {
         if let Some(cwd) = str_of(&record, &["cwd"]) {
             log.cwd = Some(cwd.into());
         }
         log.at = str_of(&record, &["timestamp"]).map(str::to_owned);
-        sidechain |= record["isSidechain"] == true;
+        if record["isSidechain"] == true {
+            sidechain = true;
+            conversation = conversation.or_else(|| str_of(&record, &["sessionId"]).map(str::to_owned));
+        }
         let content = &record["message"]["content"];
         match record["type"].as_str() {
             Some("system") if record["subtype"] == "compact_boundary" => log.push(EventKind::Compaction),
@@ -134,7 +137,7 @@ pub fn claude(file: &Path) -> anyhow::Result<Session> {
             _ => {}
         }
     }
-    Ok(finish("claude", file, log, sidechain))
+    Ok(Session { conversation, ..finish("claude", file, log, sidechain) })
 }
 
 fn user_text(content: &Value) -> String {
@@ -150,7 +153,7 @@ fn user_text(content: &Value) -> String {
 /// Codex rollouts: `response_item` records with function calls and outputs.
 pub fn codex(file: &Path) -> anyhow::Result<Session> {
     let mut log = Log::new();
-    let mut sidechain = false;
+    let (mut sidechain, mut conversation) = (false, None);
     for record in records(file)? {
         log.at = str_of(&record, &["timestamp"]).map(str::to_owned);
         let payload = &record["payload"];
@@ -160,6 +163,9 @@ pub fn codex(file: &Path) -> anyhow::Result<Session> {
                     log.cwd = Some(cwd.into());
                 }
                 sidechain |= payload["source"].is_object() || payload["parent_thread_id"].is_string();
+                // A fork repeats the header of its origin after its own.
+                let parent = str_of(payload, &["parent_thread_id"]).or_else(|| payload["source"]["subagent"]["thread_spawn"]["parent_thread_id"].as_str());
+                conversation = conversation.or_else(|| parent.or_else(|| str_of(payload, &["id"])).map(str::to_owned));
             }
             Some("compacted") => log.push(EventKind::Compaction),
             Some("response_item") => match payload["type"].as_str() {
@@ -177,7 +183,7 @@ pub fn codex(file: &Path) -> anyhow::Result<Session> {
             _ => {}
         }
     }
-    Ok(finish("codex", file, log, sidechain))
+    Ok(Session { conversation, ..finish("codex", file, log, sidechain) })
 }
 
 // Shell output comes as text, or as JSON with the exit code beside it.
@@ -422,6 +428,9 @@ pub fn opencode(agent: &str, file: &Path, id: &str, cwd: Option<PathBuf>) -> any
     }
     let mut session = finish(agent, file, log, false);
     session.id = id.to_owned();
+    // The session a subagent worked for, or the one a fork goes on with.
+    let origin = |sql: &str| db.query_row(sql, [id], |row| row.get::<_, Option<String>>(0)).ok().flatten();
+    session.conversation = origin("SELECT COALESCE(parent_id, fork_session_id) FROM session_v2 WHERE id = ?1").or_else(|| origin("SELECT parent_id FROM session WHERE id = ?1"));
     Ok(session)
 }
 
@@ -470,7 +479,9 @@ pub fn kimi(file: &Path) -> anyhow::Result<Session> {
     }
     let agent = file.parent().and_then(Path::file_name).unwrap_or_default();
     let mut session = finish("kimi", file, log, agent != "main");
-    session.id = format!("{}/{}", root.file_name().unwrap_or_default().to_string_lossy(), agent.to_string_lossy());
+    let conversation = root.file_name().unwrap_or_default().to_string_lossy();
+    session.id = format!("{conversation}/{}", agent.to_string_lossy());
+    session.conversation = Some(conversation.into_owned());
     Ok(session)
 }
 
@@ -619,7 +630,7 @@ pub fn captured(file: &Path) -> anyhow::Result<Session> {
 fn finish(agent: &str, file: &Path, log: Log, sidechain: bool) -> Session {
     let cwd = log.events.iter().find_map(|event| event.cwd.clone()).or(log.cwd);
     let id = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    Session { agent: agent.to_owned(), id, cwd, sidechain, events: log.events }
+    Session { agent: agent.to_owned(), conversation: None, id, cwd, sidechain, events: log.events }
 }
 
 #[cfg(test)]
@@ -673,6 +684,22 @@ mod tests {
         let session = claude(file.path()).unwrap();
         assert_eq!(kinds(&session), ["user:go", "agent:ok", "call:Read", "result:File does not exist.:true", "compaction"]);
         assert_eq!(session.result_of(2), Some(("File does not exist.", true)));
+    }
+
+    #[test]
+    fn a_subagent_belongs_to_the_conversation_it_worked_for() {
+        let of = |read: fn(&Path) -> anyhow::Result<Session>, lines: &[Value]| {
+            let session = read(write(lines).path()).unwrap();
+            (session.conversation().to_owned(), session.sidechain)
+        };
+        let said = |side: bool| json!({"type":"user","sessionId":"one","isSidechain":side,"cwd":"/r","message":{"role":"user","content":"go"}});
+        assert_eq!(of(claude, &[said(true)]), ("one".into(), true));
+        let main = write(&[said(false)]);
+        assert_eq!(claude(main.path()).unwrap().conversation(), main.path().file_stem().unwrap(), "a conversation is its own");
+        let meta = |payload: Value| json!({"type":"session_meta","payload":payload});
+        assert_eq!(of(codex, &[meta(json!({"id":"one","cwd":"/r"})), meta(json!({"id":"origin","cwd":"/r"}))]), ("one".into(), false));
+        let spawned = json!({"id":"two","cwd":"/r","source":{"subagent":{"thread_spawn":{"parent_thread_id":"one"}}}});
+        assert_eq!(of(codex, &[meta(spawned)]), ("one".into(), true));
     }
 
     #[test]

@@ -74,16 +74,17 @@ fn claude_slug(path: &Path) -> String {
     path.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
-/// Every transcript on this machine that may concern `repo`.
-pub fn discover(repo: &Path) -> Vec<Source> {
+/// Every transcript on this machine that may concern one of `roots`.
+pub fn discover(roots: &[impl AsRef<Path>]) -> Vec<Source> {
     let mut out = Vec::new();
+    let near = |cwd: &Path| roots.iter().any(|root| related(cwd, root.as_ref()));
 
     // Claude Code names a project folder after the path it was started in.
-    let slug = claude_slug(repo);
+    let slugs: Vec<String> = roots.iter().map(|root| claude_slug(root.as_ref())).collect();
     let projects = env_dir("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home().join(".claude")).join("projects");
     for entry in std::fs::read_dir(projects).into_iter().flatten().filter_map(Result::ok) {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with(&slug) || slug.starts_with(&name) {
+        if slugs.iter().any(|slug| name.starts_with(slug) || slug.starts_with(&name)) {
             out.extend(walk("claude", &entry.path(), |path| is_jsonl(path) && path.file_name().is_some_and(|name| name != "journal.jsonl")));
         }
     }
@@ -131,16 +132,18 @@ pub fn discover(repo: &Path) -> Vec<Source> {
     let crush = env_dir("CRUSH_GLOBAL_DATA").unwrap_or_else(|| data_home().join("crush")).join("projects.json");
     let listed: Value = std::fs::read_to_string(crush).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
     for project in listed["projects"].as_array().into_iter().flatten() {
-        let Some(path) = project["path"].as_str().map(PathBuf::from).filter(|path| related(path, repo)) else { continue };
+        let Some(path) = project["path"].as_str().map(PathBuf::from).filter(|path| near(path)) else { continue };
         let data = project["data_dir"].as_str().map(PathBuf::from).filter(|dir| dir.is_absolute()).unwrap_or_else(|| path.join(".crush"));
         let mut found = rows("crush", &data.join("crush.db"), "SELECT id, NULL FROM sessions");
         found.iter_mut().for_each(|source| source.cwd = Some(path.clone()));
         out.extend(found);
     }
 
-    let aider = repo.join(".aider.chat.history.md");
-    if aider.is_file() {
-        out.push(Source { agent: "aider".into(), file: aider, id: None, cwd: Some(repo.to_path_buf()) });
+    for root in roots.iter().map(AsRef::as_ref) {
+        let aider = root.join(".aider.chat.history.md");
+        if aider.is_file() {
+            out.push(Source { agent: "aider".into(), file: aider, id: None, cwd: Some(root.to_path_buf()) });
+        }
     }
 
     let cline = walk("cline", &home().join(".cline/data/sessions"), |path| path.to_string_lossy().ends_with(".messages.json"));
@@ -148,7 +151,7 @@ pub fn discover(repo: &Path) -> Vec<Source> {
     let logged = !cline.is_empty();
     out.extend(cline);
     out.extend(walk("captured", &hook::root(), |path| is_jsonl(path) && !(logged && path.parent().is_some_and(|dir| dir.ends_with("cline")))));
-    out.retain(|source| source.cwd.as_deref().is_none_or(|cwd| related(cwd, repo)));
+    out.retain(|source| source.cwd.as_deref().is_none_or(near));
     out
 }
 
@@ -184,14 +187,15 @@ fn project_root(file: &Path) -> Option<PathBuf> {
     file.ancestors().take(6).find_map(|dir| std::fs::read_to_string(dir.join(".project_root")).ok()).map(|text| text.trim().into())
 }
 
-/// Loads every related transcript in parallel and maps it, dropping each
-/// session as soon as it was looked at. Unreadable transcripts are counted.
-pub fn map_sessions<T: Send>(repo: &Path, map: impl Fn(&Session) -> Option<T> + Sync) -> (Vec<T>, usize) {
-    let results: Vec<Result<Option<T>, ()>> = discover(repo)
+/// Loads every transcript related to one of `roots` in parallel and maps it,
+/// dropping each session as soon as it was looked at. Unreadable transcripts
+/// are counted.
+pub fn map_sessions<T: Send>(roots: &[impl AsRef<Path> + Sync], map: impl Fn(&Session) -> Option<T> + Sync) -> (Vec<T>, usize) {
+    let results: Vec<Result<Option<T>, ()>> = discover(roots)
         .par_iter()
         .map(|source| {
             let session = load(source).map_err(|_| ())?;
-            let near = session.cwd.as_deref().is_some_and(|cwd| related(cwd, repo));
+            let near = session.cwd.as_deref().is_some_and(|cwd| roots.iter().any(|root| related(cwd, root.as_ref())));
             Ok(if near { map(&session) } else { None })
         })
         .collect();

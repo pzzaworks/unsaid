@@ -254,8 +254,8 @@ fn main() -> anyhow::Result<ExitCode> {
 /// The review of one session: the newest that wrote code here, or the one asked for.
 fn newest(repo: &Path, id: Option<&str>) -> anyhow::Result<Review> {
     let (given, settled) = (review::instructions(repo), review::settled(&hook::project(repo))?);
-    let logs: Vec<PathBuf> = agent_sessions::discover(repo).into_iter().map(|source| source.file).collect();
-    let (found, _) = agent_sessions::map_sessions(repo, |session| {
+    let logs: Vec<PathBuf> = agent_sessions::discover(&[repo]).into_iter().map(|source| source.file).collect();
+    let (found, _) = agent_sessions::map_sessions(&[repo], |session| {
         // A subagent hears from another agent, so its log is read with the conversation it worked for.
         if session.sidechain || !id.is_none_or(|id| session.id.starts_with(id)) {
             return None;
@@ -308,7 +308,7 @@ fn gate(payload: &str) -> anyhow::Result<Option<String>> {
     if open.is_empty() {
         return Ok(None);
     }
-    let lines: Vec<String> = open
+    let mut lines: Vec<String> = open
         .iter()
         .take(MOST)
         .map(|choice| {
@@ -316,6 +316,11 @@ fn gate(payload: &str) -> anyhow::Result<Option<String>> {
             format!("- {choice} in {}:{}{earlier}", choice.file, choice.line)
         })
         .collect();
+    if open.len() > MOST {
+        // The agent may stand in a subfolder.
+        let folder = repo.display().to_string().replace('\'', r"'\''");
+        lines.push(format!("- and {} more; `unsaid review --repo '{folder}'` lists them all", open.len() - MOST));
+    }
     let reason = format!(
         "You made these choices and the user has not heard about them. Name each one in one short closing message, so the user can change it. Correct only those the user decided otherwise; leave the rest of the code as it is.\n{}",
         lines.join("\n")
@@ -328,9 +333,10 @@ fn page(review: &Review, all: bool) -> String {
     let cell = |text: &str| text.replace('|', "\\|").replace('`', "'");
     let mut out = String::from("### What the agent decided\n\n");
     let shown: Vec<&Choice> = review.choices.iter().filter(|choice| all || choice.rule || choice.settled.is_some()).collect();
-    if shown.is_empty() {
+    let hidden = review.choices.len() - shown.len();
+    if shown.is_empty() && hidden == 0 {
         out.push_str("Nothing that was not asked for.\n");
-    } else {
+    } else if !shown.is_empty() {
         out.push_str("Nobody asked for these. Is each one what you want?\n\n| Decision | Where | |\n| --- | --- | --- |\n");
     }
     for choice in shown {
@@ -341,15 +347,26 @@ fn page(review: &Review, all: bool) -> String {
         };
         out.push_str(&format!("| `{}` | `{}:{}` | {note} |\n", cell(&choice.to_string()), cell(&choice.file), choice.line));
     }
+    if hidden > 0 {
+        let gap = if out.ends_with("\n\n") { "" } else { "\n" };
+        out.push_str(&format!("{gap}{hidden} smaller {} left out; `unsaid review --all` lists them.\n", if hidden == 1 { "choice" } else { "choices" }));
+    }
     if !review.tested {
         out.push_str("\nNo test was written.\n");
     }
-    out + "\n<sub>From the session's log, by [Unsaid](https://unsaid.pzza.works)</sub>\n"
+    out + &format!("\n<sub>From the log of session `{}`, by [Unsaid](https://unsaid.pzza.works)</sub>\n", short(&review.session))
+}
+
+/// The start of a session's id, as `--session` takes it. Only a random id is
+/// told apart by its start; ids made from the time share theirs.
+fn short(id: &str) -> &str {
+    let random = id.len() == 36 && id.as_bytes()[14] == b'4' && id.chars().all(|c| c == '-' || c.is_ascii_hexdigit());
+    if random { &id[..8] } else { id }
 }
 
 fn report(review: &Review, all: bool) {
     let (shown, hidden): (Vec<&Choice>, Vec<&Choice>) = review.choices.iter().partition(|choice| all || choice.rule || choice.settled.is_some());
-    println!("{} {}: {} from you, {} from the project, {} decided by the agent\n", review.agent, review.session.get(..8).unwrap_or(&review.session), review.told, review.read, review.choices.len());
+    println!("{} {}: {} from you, {} from the project, {} decided by the agent\n", review.agent, short(&review.session), review.told, review.read, review.choices.len());
     let part = |title: &str, wanted: &dyn Fn(&Choice) -> bool| {
         let rows: Vec<&&Choice> = shown.iter().filter(|choice| wanted(choice)).collect();
         if rows.is_empty() {

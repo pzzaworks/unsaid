@@ -10,6 +10,9 @@ pub struct Session {
     pub cwd: Option<PathBuf>,
     /// A subagent's transcript rather than the conversation itself.
     pub sidechain: bool,
+    /// The conversation the log says this belongs to: for a subagent, the one
+    /// it worked for.
+    pub conversation: Option<String>,
     pub events: Vec<Event>,
 }
 
@@ -40,6 +43,11 @@ pub enum EventKind {
 }
 
 impl Session {
+    /// The conversation this is a part of; most sessions are their own.
+    pub fn conversation(&self) -> &str {
+        self.conversation.as_deref().unwrap_or(&self.id)
+    }
+
     /// The result that answers a call, searched after the call's position.
     pub fn result_of(&self, position: usize) -> Option<(&str, bool)> {
         let EventKind::Call { id, .. } = &self.events[position].kind else {

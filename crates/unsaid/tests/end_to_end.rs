@@ -144,7 +144,7 @@ fn a_finished_session_shows_what_the_agent_picked() {
     let (_, said) = run(&["review"]);
     assert!(said.contains("1 from you") && said.contains("max attempts = 5") && said.contains("lockout.ts:1") && !said.contains("lock ms"), "{said}");
     let (_, page) = run(&["review", "--markdown"]);
-    assert!(page.contains("| `max attempts = 5` | `lockout.ts:1` | not named by the agent |") && page.contains("No test was written."), "{page}");
+    assert!(page.contains("| `max attempts = 5` | `lockout.ts:1` | not named by the agent |") && page.contains("No test was written.") && page.contains("From the log of session `abcdef123456`"), "{page}");
     assert!(run(&["settle", "max attempts = 3"]).0);
     let (passed, said) = run(&["review", "--check"]);
     assert!(!passed && said.contains("you decided 3"), "{said}");
@@ -159,4 +159,20 @@ fn a_finished_session_shows_what_the_agent_picked() {
     assert!(gate("Done.").contains("max attempts = 5") && gate("It allows 5 attempts.").is_empty());
     assert!(run(&["settle", "MAX_ATTEMPTS=5"]).0);
     assert!(run(&["review", "--check"]).0);
+
+    // A long list is cut, and says so.
+    let many: String = (10..20).map(|at| format!("export const MAX_PART_{at} = {at};\n")).collect();
+    std::fs::write(root.join("lockout.ts"), &many).unwrap();
+    let write = serde_json::json!([{ "type": "tool_use", "id": "w", "name": "Write", "input": { "file_path": root.join("lockout.ts"), "content": many } }]);
+    std::fs::write(log.join("abcdef123456.jsonl"), [line("user", "Split the parts".into()), line("assistant", write)].join("\n")).unwrap();
+    let said = gate("Done.");
+    assert!(said.matches("lockout.ts:").count() == 8 && said.contains(&format!("and 2 more; `unsaid review --repo '{}'` lists them all", root.display())), "{said}");
+
+    // A page that leaves something out does not say that there was nothing.
+    let small = "export const port = 8080;\n";
+    std::fs::write(root.join("lockout.ts"), small).unwrap();
+    let write = serde_json::json!([{ "type": "tool_use", "id": "w", "name": "Write", "input": { "file_path": root.join("lockout.ts"), "content": small } }]);
+    std::fs::write(log.join("abcdef123456.jsonl"), [line("user", "Start the server".into()), line("assistant", write)].join("\n")).unwrap();
+    let (_, page) = run(&["review", "--markdown"]);
+    assert!(page.contains("1 smaller choice left out") && !page.contains("Nothing that was not asked for"), "{page}");
 }

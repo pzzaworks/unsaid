@@ -29,6 +29,10 @@ static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
     regex(r"\b([A-Za-z_][\w-]*)\s*(?::\s*[A-Za-z_][\w<>]*\s*)?[:=]\s*(-?\d[\d_]*(?:\.\d+)?(?:\s*\*\s*\d[\d_]*)*)\s*(?:[,;)}\n]|$)")
 });
 // `envInt("MAX_TRIES", 5)`, `process.env.MAX_TRIES ?? 5`, `args.get("limit", 5)`.
+/// `#[test]`, `#[tokio::test(flavor = "multi_thread")]`, `#[rstest]`.
+static TEST: LazyLock<Regex> = LazyLock::new(|| regex(r"#\[(?:\w+::)*(?:test|rstest|test_case|wasm_bindgen_test)\b"));
+static TEST_ONLY: LazyLock<Regex> = LazyLock::new(|| regex(r"^#\[cfg\((?:test|all\(test\b[^\]]*\))\)\]\s*"));
+static MODULE: LazyLock<Regex> = LazyLock::new(|| regex(r"^(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{$"));
 static DEFAULT: LazyLock<Regex> = LazyLock::new(|| {
     regex(r#"([A-Za-z_]\w{2,})(?:["'],\s*|["']?\]?\)?\s*(?:\?\?|\|\|)\s*)(\d[\d_]*(?:\.\d+)?(?:\s*\*\s*\d[\d_]*)*)"#)
 });
@@ -184,6 +188,37 @@ fn is_text(name: &str) -> bool {
     matches!(name.rsplit('.').next(), Some("md" | "txt" | "json" | "toml" | "yml" | "yaml" | "css" | "svg"))
 }
 
+/// Whether a piece of code holds a test of its own.
+pub fn holds_test(code: &str) -> bool {
+    TEST.is_match(code)
+}
+
+/// The code with its Rust test modules left blank, so that every line keeps
+/// its number.
+pub fn outside_tests(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    let mut marked = false;
+    // The line that closes the module: a brace as far in as the module starts.
+    let mut end: Option<String> = None;
+    for line in code.lines() {
+        let marker = TEST_ONLY.find(line.trim()).map_or(0, |marker| marker.end());
+        let text = &line.trim()[marker..];
+        marked |= marker > 0;
+        if end.is_none() && marked && MODULE.is_match(text) {
+            end = Some(format!("{}}}", &line[..line.len() - line.trim_start().len()]));
+        }
+        marked &= text.starts_with("#[") || text.is_empty();
+        match &end {
+            None => out.push_str(line),
+            // `} // mod tests` closes it too.
+            Some(brace) if line.strip_prefix(brace.as_str()).is_some_and(|rest| rest.trim().is_empty() || rest.trim_start().starts_with("//")) => end = None,
+            Some(_) => {}
+        }
+        out.push('\n');
+    }
+    out
+}
+
 pub fn is_test(path: &str) -> bool {
     path.split(['/', '.', '_', '-']).any(|part| matches!(part, "test" | "tests" | "spec" | "__tests__"))
 }
@@ -250,12 +285,11 @@ pub fn facts(base: &Path, dir: &Path) -> Facts {
         if old == Some(&text) || is_lockfile(&path) {
             continue;
         }
-        let new = added(old.map_or("", String::as_str), &text);
-        if new.trim().is_empty() {
-            continue;
-        }
-        if is_test(&path) {
-            tests = true;
+        let old_code = outside_tests(old.map_or("", String::as_str));
+        let written = added(old.map_or("", String::as_str), &text);
+        tests |= holds_test(&written) || (is_test(&path) && !written.trim().is_empty());
+        let new = added(&old_code, &outside_tests(&text));
+        if new.trim().is_empty() || is_test(&path) {
             continue;
         }
         if old.is_none() {
@@ -347,6 +381,28 @@ mod tests {
         let cargo = "[dependencies]\nregex = \"1\"\nown = { path = \"../own\" }\n[package]\nname = \"x\"\n";
         assert_eq!(packages(cargo), BTreeMap::from([("regex".into(), 2)]));
         assert_eq!(packages("[project]\ndependencies = [\n  \"httpx>=0.27\",\n]\n"), BTreeMap::from([("httpx".into(), 3)]));
+    }
+
+    #[test]
+    fn only_test_modules_are_left_blank() {
+        let kept = |code: &str| outside_tests(code).lines().filter(|line| !line.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+        for start in ["#[cfg(test)]\nmod tests {", "#[cfg(test)] mod tests {", "#[cfg(all(test, feature = \"std\"))]\nmod tests {", "#[cfg(test)]\n#[allow(dead_code)]\npub(crate) mod fakes {"] {
+            for end in ["}", "} // mod tests"] {
+                let left = kept(&format!("{start}\n    const MAX_FAKES: u8 = 3;\n{end}\nconst MAX_JOBS: u8 = 4;\n"));
+                assert!(left.last().is_some_and(|line| line.contains("MAX_JOBS")) && !left.concat().contains("FAKES"), "{start} {end}: {left:?}");
+            }
+        }
+        assert!(kept("#[cfg(not(test))]\nmod real {\n    const MAX: u8 = 3;\n}\n").concat().contains("MAX"));
+    }
+
+    #[test]
+    fn a_test_counts_whatever_its_attribute_is() {
+        for attribute in ["test", "tokio::test(flavor = \"multi_thread\")", "rstest"] {
+            assert!(holds_test(&format!("#[{attribute}]\nfn works() {{}}")), "{attribute}");
+        }
+        assert!(!holds_test("#[cfg(test)]"));
+        let found = attempt(&[("tests.rs", "#[cfg(test)]\nmod tests {\n    #[quickcheck]\n    fn works() {}\n}\n")]);
+        assert_eq!(found.stated["tests"], "added");
     }
 
     fn attempt(files: &[(&str, &str)]) -> Facts {

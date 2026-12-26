@@ -77,14 +77,33 @@ pub struct Review {
     pub tested: bool,
 }
 
-/// Names of limits, times, sizes and money: values that change what users meet.
-fn rule(question: &str) -> bool {
+/// Names of limits, times and money: values that change what users meet.
+fn limits(word: &str) -> bool {
     const WORDS: &[&str] = &[
         "max", "min", "maximum", "minimum", "limit", "limits", "timeout", "ttl", "retry", "retries", "attempt", "attempts", "tries", "window", "expiry", "expires", "expiration", "lock", "lockout",
         "rate", "fee", "fees", "tax", "price", "discount", "delay", "interval", "backoff", "threshold", "quota", "budget", "cost", "concurrency", "batch", "cooldown", "grace", "retention", "age",
-        "length", "size", "rounds", "iterations", "deadline", "capacity", "tolerance", "duration", "days", "hours", "minutes", "seconds", "ms",
+        "rounds", "iterations", "deadline", "capacity", "tolerance",
     ];
-    question.split(' ').any(|word| WORDS.contains(&word))
+    WORDS.contains(&word)
+}
+
+/// Words that say how a value is measured, but not what it is for.
+fn measures(word: &str) -> bool {
+    matches!(word, "length" | "size" | "duration" | "days" | "hours" | "minutes" | "seconds" | "ms")
+}
+
+/// Whether the name says that the value is a rule. `size` alone may be of
+/// anything, and `icon size` is a matter of looks. `avatar size bytes` and
+/// `text length` are not.
+fn rule(question: &str) -> bool {
+    const LOOKS: &[&str] = &[
+        "animation", "avatar", "border", "corner", "dash", "dot", "fade", "font", "glyph", "icon", "label", "line", "logo", "marker", "shadow", "stagger",
+        "stroke", "text", "tick", "transition",
+    ];
+    let words = || question.split(' ');
+    let has = |list: &[&str]| words().any(|word| list.contains(&word));
+    let looks = has(LOOKS) && !has(&["bytes", "kb", "mb", "gb", "days", "hours", "minutes"]) && !(has(&["text", "label"]) && has(&["length"]));
+    words().any(limits) || (words().any(measures) && words().count() > 1 && !looks)
 }
 
 /// `900000` under a name in milliseconds, as an amount and a unit.
@@ -115,7 +134,7 @@ fn amounts(pick: &Pick) -> Vec<(f64, &'static [&'static str])> {
     };
     if let Some(base) = base {
         time(base, &mut out);
-    } else if rule(&pick.question) {
+    } else if pick.question.split(' ').any(|word| limits(word) || measures(word)) {
         time(1.0, &mut out);
         time(0.001, &mut out);
         out.extend(BYTES.iter().map(|(size, names)| (value / size, *names)).filter(|(amount, _)| whole(*amount)));
@@ -301,6 +320,14 @@ fn timeline<'a>(session: &'a Session, side: &'a [Session]) -> Vec<(&'a Session, 
 }
 
 /// Everything a piece of code decided, without a line.
+/// Whether an edit stands nowhere but in a Rust test module of its file.
+fn only_in_tests(file: &Path, added: &str) -> bool {
+    let added = added.trim();
+    // Text that brings a module of its own may bring other code as well.
+    let part = !added.is_empty() && file.extension().is_some_and(|ending| ending == "rs") && facts::outside_tests(added).trim_end() == added;
+    part && std::fs::read_to_string(file).is_ok_and(|code| code.contains(added) && !facts::outside_tests(&code).contains(added))
+}
+
 fn decided(code: &str) -> Vec<(Kind, Pick)> {
     placed(code).into_iter().map(|(kind, pick, _)| (kind, pick)).collect()
 }
@@ -382,12 +409,12 @@ pub fn review(session: &Session, side: &[Session], repo: &Path, given: &[String]
                         }
                         Action::Write { path, added, removed } => {
                             let Some(file) = relative(repo, cwd, &path) else { continue };
-                            tested |= facts::is_test(&file) || ["#[test]", "#[tokio::test]"].iter().any(|mark| added.contains(mark));
+                            tested |= facts::is_test(&file) || facts::holds_test(&added);
                             if facts::is_manifest(&file) {
                                 let now = std::fs::read_to_string(repo.join(&file)).unwrap_or_default();
                                 let new = facts::packages(&now).into_keys().filter(|name| said(&added, name) && !said(&removed, name));
                                 new.for_each(|name| add(&file, Kind::Package, added_package(&name)));
-                            } else if facts::is_code(&file) {
+                            } else if facts::is_code(&file) && !only_in_tests(&repo.join(&file), &added) {
                                 // An edit that repeats a line did not decide it anew.
                                 let before: BTreeSet<(Kind, Pick)> = decided(&removed).into_iter().collect();
                                 let new = decided(&added).into_iter().filter(|decision| !before.contains(decision));
@@ -418,7 +445,7 @@ pub fn review(session: &Session, side: &[Session], repo: &Path, given: &[String]
                 let row = |(name, line)| (Kind::Package, Pick { question: format!("package {name}"), answer: "added".into() }, line);
                 return facts::packages(&code).into_iter().map(row).collect();
             }
-            placed(&code)
+            placed(&facts::outside_tests(&code))
         });
         // Only what the code still says is worth your time.
         let lines: Vec<usize> = standing.iter().filter(|(other, own, _)| (*other, own) == (kind, &pick)).map(|(_, _, line)| *line).collect();
@@ -496,7 +523,7 @@ mod tests {
         std::fs::write(repo.path().join("a.ts"), code).unwrap();
         let cwd = Some(repo.path().to_path_buf());
         let events = kinds.into_iter().map(|kind| Event { cwd: cwd.clone(), at: None, kind }).collect();
-        let session = Session { agent: "x".into(), id: "s".into(), cwd: cwd.clone(), sidechain: false, events };
+        let session = Session { agent: "x".into(), id: "s".into(), cwd: cwd.clone(), sidechain: false, conversation: None, events };
         let settled = settled.iter().map(|(question, answer)| ((*question).into(), (*answer).into())).collect();
         review(&session, &[], repo.path(), &[], &settled).expect("a review")
     }
@@ -545,12 +572,41 @@ mod tests {
     }
 
     #[test]
+    fn a_measure_needs_something_it_measures() {
+        for name in ["max files", "lock ms", "chunk size", "session days", "threshold", "max font size", "avatar size bytes", "text length", "duration seconds", "transition days"] {
+            assert!(rule(name), "{name}");
+        }
+        for name in ["size", "minutes", "icon size", "text size", "stroke length", "fade ms", "port"] {
+            assert!(!rule(name), "{name}");
+        }
+        assert!(gives(&Prose::new("at most 10 MB"), &pick("size", "10485760"), Trust::Near), "still an amount");
+    }
+
+    #[test]
+    fn a_value_in_a_test_module_decides_nothing() {
+        let code = "const MAX_ROWS: usize = 50;\n\n#[cfg(test)]\nmod tests {\n    const MAX_WAIT: u64 = 9;\n    #[test]\n    fn it() {}\n}\n\nconst MAX_JOBS: usize = 4;\n";
+        let found = run(vec![EventKind::User("x".into()), write(code)], code, &[]);
+        assert!(found.tested);
+        assert_eq!(found.choices.iter().map(|choice| (choice.question.as_str(), choice.line)).collect::<Vec<_>>(), [("max rows", 1), ("max jobs", 10)]);
+    }
+
+    #[test]
+    fn an_edit_in_a_test_module_did_not_decide_the_code_above() {
+        let repo = tempfile::tempdir().unwrap();
+        let file = repo.path().join("a.rs");
+        let test = "        let few = Options { max_rows: 50 };\n";
+        std::fs::write(&file, format!("fn new() -> Self {{\n    Self {{ max_rows: 50 }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    fn it() {{\n{test}    }}\n}}\n")).unwrap();
+        assert!(only_in_tests(&file, test) && !only_in_tests(&file, "    Self { max_rows: 50 }\n"));
+        assert!(!only_in_tests(&file, &std::fs::read_to_string(&file).unwrap()), "the whole file holds other code too");
+    }
+
+    #[test]
     fn a_failed_write_decided_nothing() {
         let refused = EventKind::Result { call: "w".into(), text: "no".into(), error: true };
         let repo = tempfile::tempdir().unwrap();
         std::fs::write(repo.path().join("a.ts"), CODE).unwrap();
         let events = [write(CODE), refused].into_iter().map(|kind| Event { cwd: None, at: None, kind }).collect();
-        let session = Session { agent: "x".into(), id: "s".into(), cwd: Some(repo.path().into()), sidechain: false, events };
+        let session = Session { agent: "x".into(), id: "s".into(), cwd: Some(repo.path().into()), sidechain: false, conversation: None, events };
         assert!(review(&session, &[], repo.path(), &[], &BTreeMap::new()).is_none());
     }
 
@@ -573,7 +629,7 @@ mod tests {
             .into_iter()
             .map(|kind| Event { cwd: None, at: None, kind })
             .collect();
-        let session = Session { agent: "x".into(), id: "s".into(), cwd: Some(repo.path().into()), sidechain: false, events };
+        let session = Session { agent: "x".into(), id: "s".into(), cwd: Some(repo.path().into()), sidechain: false, conversation: None, events };
         let found = review(&session, &[], repo.path(), &[], &BTreeMap::new()).unwrap();
         let said: Vec<_> = found.choices.iter().map(|choice| (choice.to_string(), choice.line, choice.mentioned)).collect();
         assert_eq!(said, [("new package zod".into(), 5, false), ("Assumes the clock never goes back.".into(), 1, false), ("an error is ignored".into(), 2, true)]);
@@ -591,6 +647,7 @@ mod tests {
             id: "s".into(),
             cwd: Some(repo.path().into()),
             sidechain,
+            conversation: None,
             events: kinds.into_iter().map(|(at, kind)| Event { cwd: None, at: Some(at.into()), kind }).collect(),
         };
         let main = session(false, vec![("1", EventKind::User("Serve on port 8080, lock for 15 minutes".into())), ("5", EventKind::Agent("Locked.".into()))]);
