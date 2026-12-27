@@ -383,9 +383,9 @@ Settle both. With the line about the address alone, six of eight no longer locke
 
 Use Unsaid in a project that takes more than one session: when you mention rules along the way, when you use several agents, or when your agent has no memory of its own. Where it has a good one, Unsaid adds what that memory did not save.
 
-It can only repeat what you typed in a session on this machine. In a new project there is nothing to repeat yet. Your words take room in each session, which made one cost about three cents more in [our trial](#results). A rule that the whole team must keep belongs in `.unsaid`, where the code is checked against it.
+It repeats what you typed in sessions on this machine, so it knows more with each one. Hearing your words cost about three cents a session in [our trial](#results). A rule that the whole team must keep belongs in `.unsaid`, where the code is checked against it.
 
-`review` calls no model, so it fits every session. `plan` costs one short answer per agent, and `ask` a full run for every attempt. Keep those two for a prompt where a silent default is expensive, such as security, money or data. They show which decisions were made, not which one is right. That part stays yours.
+`review` calls no model, so it fits every session. `plan` costs one short answer per agent, and `ask` a full run for every attempt. Keep those two for a prompt where a silent default is expensive, such as security, money or data. They show which decisions were made, and you pick the one that is right.
 
 ## Documentation
 
