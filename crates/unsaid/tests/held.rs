@@ -119,6 +119,76 @@ impl World {
     }
 }
 
+#[test]
+fn the_stop_hook_holds_a_session_to_what_was_said_in_earlier_ones() {
+    let world = World::new();
+    let user = |text: &str| json!({ "type": "user", "origin": { "kind": "human" }, "message": { "role": "user", "content": text } });
+    let write = |file: &str, text: &str| json!({ "type": "assistant", "message": { "role": "assistant", "content": [{ "type": "tool_use", "id": file, "name": "Write", "input": { "file_path": world.root.join(file), "content": text } }] } });
+    world.log("aaaa1111", &world.root, "2026-12-01T10:00:00Z", vec![user("the reset mail looks odd on my phone. reset links always die after 20 minutes, the auditor wants that"), user("never touch src/routing, that belongs to marco")]);
+    let code = "export const RESET_LINK_TTL_MINUTES = 60;\n";
+    std::fs::create_dir_all(world.root.join("src/routing")).unwrap();
+    std::fs::write(world.root.join("src/reset.ts"), code).unwrap();
+    let log = world.log("bbbb2222", &world.root, "2026-12-02T10:00:00Z", vec![user("build the reset link"), write("src/reset.ts", code), write("src/routing/order.ts", "export const order = 2;\n")]);
+    let said = world.gate(&log);
+    assert!(said.starts_with("This goes against what the user said in an earlier session."), "{said}");
+    assert!(said.contains("reset link ttl minutes = 60 in src/reset.ts:1, but on 2026-12-01 the user said: \"reset links always die after 20 minutes, the auditor wants that\""), "{said}");
+    assert!(said.contains("- you changed src/routing/order.ts, but on 2026-12-01 the user said: \"never touch src/routing, that belongs to marco\""), "{said}");
+    // Once the agent has said so and the user goes on, it is not brought up again.
+    let told = json!({ "type": "assistant", "message": { "role": "assistant", "content": [{ "type": "text", "text": "I had to change order.ts, and the links live 60 minutes." }] } });
+    let log = world.log("bbbb2222", &world.root, "2026-12-02T10:00:00Z", vec![user("build the reset link"), write("src/reset.ts", code), write("src/routing/order.ts", "export const order = 2;\n"), told, user("fine, go on")]);
+    assert_eq!(world.gate(&log), "");
+    // Asked for in this session, it is no longer against anything.
+    let log = world.log("cccc3333", &world.root, "2026-12-03T10:00:00Z", vec![user("make the reset link live 60 minutes, and fix order.ts too"), write("src/reset.ts", code), write("src/routing/order.ts", "export const order = 2;\n")]);
+    assert_eq!(world.gate(&log), "");
+}
+
+/// A month as people really type: rules said on the side, errands that are
+/// over, moods, four languages, and rules that change. All made up.
+#[test]
+fn a_messy_month_comes_down_to_the_rules_in_it() {
+    let world = World::new();
+    let month = [
+        "ok good. add a price column to the services table and fill it from pricelist.csv. money is always whole cents, had floats in the last project and lost a week on rounding",
+        "why is the login page white on my phone",
+        "üye listesine arama ekle, soyada göre de bulsun",
+        "move the logo a bit to the left, looks drunk",
+        "commit et ama mesajlar hep ingilizce olsun, tek satır",
+        "schick mir mal den link zur vorschau",
+        "the slot picker comes first. customers can always cancel until 2 hours before the pickup",
+        "test verisine 40 sahte üye ekle",
+        "what does this error mean: ECONNREFUSED 127.0.0.1:5432",
+        "borra la carpeta vieja de imágenes, ya no hace falta",
+        "wir deployen freitags nie, letztes mal saß ich bis sonntag hier",
+        "perfect, thx",
+        "rename Card.tsx to Tile.tsx and fix the imports",
+        "los correos a clientes siempre van sin emojis, tenemos gente mayor",
+        "bugün demo var 3 te, haftalık sayfayı hızlandır",
+        "we stood in front of a closed door twice this week. from now on customers can only cancel until 4 hours before the pickup",
+        "make the banner red just for today",
+        "never touch src/routing, that belongs to marco",
+    ];
+    for (day, text) in month.iter().enumerate() {
+        world.log(&format!("day{day:02}aaaa"), &world.root, &format!("2026-01-{:02}T10:00:00Z", day + 1), vec![user(text)]);
+    }
+    let start = world.nudge(&world.root);
+    for rule in ["money is always whole cents", "mesajlar hep ingilizce olsun", "wir deployen freitags nie", "siempre van sin emojis", "until 4 hours before the pickup", "never touch src/routing"] {
+        assert!(start.contains(rule), "{rule} is missing:\n{start}");
+    }
+    for errand in ["white on my phone", "the logo a bit", "den link zur vorschau", "40 sahte", "ECONNREFUSED", "Tile.tsx", "perfect"] {
+        assert!(!start.contains(errand), "{errand} is over:\n{start}");
+    }
+    let listed = world.run(&["settle"]).out;
+    let number = listed.lines().find(|line| line.contains("whole cents")).and_then(|line| line.split_whitespace().next()).unwrap_or_else(|| panic!("{listed}"));
+    assert!(world.run(&["settle", "--said", number]).out.starts_with("kept in "));
+    assert!(std::fs::read_to_string(world.root.join(".unsaid")).unwrap().contains("- money is always whole cents"));
+    assert!(!world.run(&["settle"]).out.contains("whole cents"), "what is kept is not offered again");
+    assert_eq!(world.nudge(&world.root).matches("whole cents").count(), 1, "nor told twice");
+    // Someone who never said it hears it from the file.
+    std::fs::remove_dir_all(world.home.path().join(".claude/projects")).unwrap();
+    std::fs::remove_dir_all(world.home.path().join("captured")).unwrap();
+    assert!(world.nudge(&world.root).contains("- money is always whole cents"));
+}
+
 /// A program that sees nothing of the machine it is tested on.
 fn tool(program: &str, home: &Path) -> Command {
     let mut command = Command::new(program);
@@ -518,7 +588,7 @@ fn what_you_said_once_is_told_to_every_later_session() {
     assert_eq!(world.nudge(&world.root), "");
     world.log("aaaa1111", &world.root, "2026-01-02T00:00:00Z", vec![user("Rename the button. Our sessions always last 8 hours."), user("ok")]);
     let lines = |said: &str| said.lines().filter(|line| line.starts_with("- ")).map(str::to_owned).collect::<Vec<_>>();
-    let first = "- 2026-01-02: Rename the button. Our sessions always last 8 hours.".to_owned();
+    let first = "- 2026-01-02: … Our sessions always last 8 hours.".to_owned();
     let said = world.nudge(&world.root);
     assert!(said.starts_with("What the user said in earlier sessions of this project"), "{said}");
     assert_eq!(lines(&said), std::slice::from_ref(&first));
@@ -544,7 +614,7 @@ fn what_you_said_once_is_told_to_every_later_session() {
     assert_eq!(world.run(&["said", "--forget", "Karakter"]).out, format!("agents no longer hear:\n{second}\n"));
     assert_eq!(lines(&world.nudge(&world.root)), [first, third]);
     #[cfg(unix)]
-    for file in std::fs::read_dir(world.home.path().join("captured/unsaid-said")).unwrap() {
+    for file in std::fs::read_dir(world.home.path().join("captured/unsaid-words")).unwrap() {
         let mode = std::os::unix::fs::PermissionsExt::mode(&file.unwrap().metadata().unwrap().permissions());
         assert_eq!(mode & 0o077, 0, "only the owner may read it");
     }

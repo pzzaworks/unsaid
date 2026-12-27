@@ -77,6 +77,10 @@ impl Choice {
         }
     }
 
+    pub fn pick(&self) -> Pick {
+        Pick { question: self.question.clone(), answer: self.answer.clone() }
+    }
+
     /// How soon someone has to look at it; the lowest first.
     pub fn rank(&self) -> u8 {
         // What people run into, or pay.
@@ -297,6 +301,11 @@ impl Prose {
     /// Whether this request gives the value, in digits, words or a unit.
     pub fn answers(&self, pick: &Pick) -> bool {
         gives(self, pick, Trust::Bare)
+    }
+
+    /// Whether it gives a number that this value could be: a time for a time, a plain one for a count.
+    pub fn gives_like(&self, pick: &Pick) -> bool {
+        if self.amounts.is_empty() { amount::unit(&pick.question).1.is_none() && DIGITS.is_match(&self.plain) } else { is_timed(pick) }
     }
 
     /// The places where the text has the value as an amount with a unit.

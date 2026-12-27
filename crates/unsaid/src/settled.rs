@@ -101,9 +101,18 @@ fn holds(place: &Gitignore, file: &str) -> bool {
 }
 
 impl Rule {
+    /// A rule in the words of the one who gave it: `- money is always whole cents`.
+    pub fn spoken(text: &str) -> Self {
+        let text = text.trim().to_owned();
+        Self { name: text.clone(), question: text, answer: String::new(), amount: None, note: None, subject: Subject::Told, place: None, nowhere: None }
+    }
+
     /// Reads `maxAttempts = 5`, a line about the code in `repo`. The names of
     /// files and packages stay as they are written.
     pub fn read(line: &str, repo: &Path) -> Option<Self> {
+        if let Some(text) = line.trim_start().strip_prefix("- ") {
+            return (!text.trim().is_empty()).then(|| Self::spoken(text));
+        }
         let (question, answer) = line.split_once('=')?;
         // `max wait <= 5` is an answer as well.
         let (question, room) = match question.trim_end() {
@@ -158,6 +167,9 @@ impl Rule {
     /// What a check cannot do with this line, in words.
     pub fn limits(&self) -> Option<String> {
         if self.subject == Subject::Told {
+            if self.is_spoken() {
+                return None;
+            }
             let path = self.question.strip_prefix("file ").filter(|path| !path.contains(' '));
             let hint = path.map(|path| format!("\n  to mean a folder, write `file {path}/ = {}`", self.answer)).unwrap_or_default();
             return Some(format!("told to agents, not checked: {self}{hint}"));
@@ -188,15 +200,22 @@ impl Rule {
         self.place.as_ref().is_none_or(|place| holds(place, file))
     }
 
+    pub fn is_spoken(&self) -> bool {
+        self.answer.is_empty()
+    }
+
     /// The line as it is kept in the file.
     fn line(&self) -> String {
+        if self.is_spoken() {
+            return format!("- {self}");
+        }
         self.note.as_ref().map_or_else(|| self.to_string(), |note| format!("{self} # {note}"))
     }
 }
 
 impl std::fmt::Display for Rule {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "{} = {}", self.question, self.answer)
+        if self.is_spoken() { f.write_str(&self.question) } else { write!(f, "{} = {}", self.question, self.answer) }
     }
 }
 
@@ -512,6 +531,16 @@ mod tests {
         for (line, vague) in [("limit = 5", true), ("lock = 15 minutes", true), ("timeout ms = 5000", true), ("limit in src/ = 5", false), ("lock limit = 5", false), ("package zod = no", false)] {
             assert_eq!(rule(line).vague(), vague, "{line}");
         }
+    }
+
+    #[test]
+    fn a_rule_may_be_kept_as_it_was_said() {
+        let dir = tempfile::tempdir().unwrap();
+        settle(dir.path(), &[Rule::spoken("money is always whole cents"), rule("max retries = 5")]).unwrap();
+        settle(dir.path(), &[Rule::spoken("money is always whole cents")]).unwrap();
+        let text = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert!(text.ends_with("\n- money is always whole cents\nmax retries = 5\n"), "{text}");
+        assert_eq!(read(&text).rules().iter().map(Rule::to_string).collect::<Vec<_>>(), ["money is always whole cents", "max retries = 5"]);
     }
 
     #[test]

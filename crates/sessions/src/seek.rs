@@ -5,57 +5,94 @@ use std::collections::{BTreeMap, BTreeSet};
 /// How words for the same thing begin. Many people talk to their agent in one
 /// language and name things in the code in another.
 const SAME: &[&[&str]] = &[
-    &["passw", "şifre", "sifre", "parola", "kennwo", "contrase"],
-    &["session", "oturum", "sitzung", "sesion", "sesión"],
-    &["phone", "telefon", "telefo", "teléfo", "téléph"],
+    &["passw", "sifre", "parola", "kennwo", "contrase"],
+    &["session", "oturum", "sitzung", "sesion"],
+    &["phone", "telefon", "telefo", "teleph"],
     &["order", "sipari", "bestell", "pedido", "commande"],
-    &["price", "cost", "fiyat", "ücret", "ucret", "preis", "precio", "prix", "tarif"],
+    &["price", "cost", "fiyat", "ucret", "preis", "precio", "prix", "tarif"],
     &["date", "tarih", "datum", "fecha"],
     &["error", "hata", "fehler", "erreur"],
     &["file", "dosya", "datei", "archiv", "fichier"],
-    &["picture", "image", "photo", "resim", "görsel", "gorsel", "foto", "bild", "imagen"],
-    &["upload", "yükle", "yukle", "hochl", "subir", "téléch"],
-    &["page", "sayfa", "seite", "página", "pagina"],
+    &["picture", "image", "photo", "resim", "gorsel", "foto", "bild", "imagen"],
+    &["upload", "yukle", "hochl", "subir", "telech"],
+    &["page", "sayfa", "seite", "pagina"],
     &["mail", "email", "eposta", "correo", "courri"],
     &["tax", "vat", "vergi", "kdv", "steuer", "mwst", "impuest", "iva", "tva"],
     &["invoice", "fatura", "rechnung", "factur"],
-    &["shipping", "shipment", "deliver", "kargo", "teslim", "gönder", "gonder", "liefer", "versand", "envío", "envio", "livrai"],
-    &["pay", "ödeme", "odeme", "zahl", "bezahl", "pago", "paiem"],
-    &["customer", "client", "müşteri", "musteri", "kunde"],
-    &["refund", "return", "iade", "rückga", "erstatt", "reembol", "devoluc", "rembour"],
-    &["discount", "coupon", "indirim", "kupon", "rabatt", "gutschein", "descuent", "cupón", "remise"],
+    &["shipping", "shipment", "deliver", "kargo", "teslim", "gonder", "liefer", "versand", "envio", "livrai"],
+    &["pay", "odeme", "zahl", "bezahl", "pago", "paiem"],
+    &["customer", "client", "musteri", "kunde"],
+    &["refund", "return", "iade", "ruckga", "erstatt", "reembol", "devoluc", "rembour"],
+    &["discount", "coupon", "indirim", "kupon", "rabatt", "gutschein", "descuent", "cupon", "remise"],
     &["database", "veritaban", "datenbank"],
     &["colour", "color", "renk", "farbe", "couleur"],
-    &["button", "buton", "düğme", "dugme", "knopf", "botón", "bouton"],
+    &["button", "buton", "dugme", "knopf", "boton", "bouton"],
     &["table", "tablo", "tabelle", "tabla"],
-    &["search", "arama", "suche", "buscar", "búsqued", "recherch"],
+    &["search", "arama", "suche", "buscar", "busqued", "recherch"],
     &["address", "adres", "direcc"],
-    &["currency", "money", "para", "währung", "moneda", "devise"],
-    &["limit", "sınır", "sinir", "grenze", "límite", "limite"],
+    &["currency", "money", "para", "wahrung", "moneda", "devise"],
+    &["limit", "sinir", "grenze", "limite"],
     &["report", "rapor", "bericht", "informe", "rapport"],
     &["notif", "bildirim", "benachr"],
-    &["booking", "reserv", "réserv", "rezerv", "buchung", "randevu", "appoint", "termin", "cita"],
-    &["language", "translat", "dil", "çeviri", "sprache", "idioma", "langue"],
+    &["booking", "reserv", "rezerv", "buchung", "randevu", "appoint", "termin", "cita"],
+    &["language", "translat", "dil", "ceviri", "sprache", "idioma", "langue"],
     &["account", "hesap", "konto", "cuenta", "compte"],
     &["name", "isim", "nombre", "nom"],
-    &["delete", "remove", "silme", "silin", "lösch", "borrar", "elimin", "supprim"],
+    &["delete", "remove", "silme", "silin", "losch", "borrar", "elimin", "supprim"],
     &["branch", "dal"],
     &["comment", "yorum", "kommentar", "comentar"],
 ];
 
+/// What stands in every sentence of a language, as `stems` has it. In a short
+/// past such a word is as rare as one that says what a text is about.
+pub const EMPTY: &[&str] = &[
+    "the", "and", "let", "now", "way", "for", "that", "thi", "with", "our", "you", "your", "how", "out", "are", "was", "who", "pleas", "build", "add", "make", "write", "time", "thing", "like", "want", "need", "can", "could", "have", "has", "not", "but", "all", "one", "from", "into", "when", "what", "which", "will", "would", "shoul", "about", "again", "there", "then", "than", "them", "they", "their", "were", "been", "also", "just", "only", "some", "any", "more", "here", "where", "why", "its", "doe", "did", "done", "use", "used", "get", "got", "new", "two", "too", "very", "okay", "yes",
+    "bir", "icin", "ile", "ama", "ben", "sen", "biz", "siz", "var", "yok", "daha", "cok", "gibi", "kadar", "sonra", "once", "simdi", "olsun", "olan", "oldu", "olur", "olara", "bunu", "buna", "bunun", "sunu", "onu", "ona", "onun", "hem", "hep", "her", "sey", "seyi", "nasil", "neden", "nerde", "nered", "diye", "bana", "sana", "bize", "lazim", "tamam", "ekle", "ekler", "yap", "yapma", "yapal", "yapti", "yaz", "yazal", "koy", "lutfe", "bak", "bakal", "gore", "iste", "artik", "zaten", "hala", "bile", "veya", "yani", "boyle", "soyle", "hangi",
+    "der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "einem", "einer", "und", "oder", "aber", "mit", "von", "fur", "auf", "aus", "bei", "nach", "uber", "unter", "ist", "sind", "war", "wird", "werde", "wurde", "kann", "konne", "soll", "solle", "muss", "haben", "hat", "habe", "ich", "wir", "ihr", "sie", "uns", "nicht", "kein", "keine", "auch", "noch", "nur", "schon", "jetzt", "dann", "wenn", "weil", "dass", "wie", "wer", "hier", "dort", "bitte", "mach", "mache", "man", "mal", "immer", "alle", "zum", "zur", "sich", "mehr", "doch", "neue", "neuen",
+    "los", "las", "una", "uno", "con", "por", "para", "que", "del", "como", "pero", "mas", "esta", "este", "esto", "estan", "son", "era", "fue", "hay", "muy", "sin", "sobre", "todo", "ahora", "hoy", "cuand", "donde", "quien", "tambi", "porqu", "nos", "les", "sus", "pon", "haz", "hacer", "quier", "puede", "tiene", "solo", "cada", "otra", "otro",
+    "une", "est", "sont", "dan", "pour", "avec", "sur", "pas", "plu", "qui", "quoi", "mai", "donc", "car", "nou", "vou", "ils", "elle", "ses", "leur", "aux", "tout", "tou", "cette", "ces", "fait", "faire", "faut", "peux", "peut", "met", "ajout", "comme", "quand", "aussi", "bien", "encor",
+    "uma", "com", "nao", "sao", "isso", "isto", "ele", "ela", "seu", "sua", "dos", "aos", "foi", "tem", "tudo", "onde", "tambe", "fazer", "faz", "quero", "pode",
+    "gli", "per", "che", "non", "piu", "sono", "come", "dove", "anche", "quest", "della", "delle", "dei", "degli", "nel", "nella", "fai", "fare", "vogli", "puoi", "tutto", "tutti",
+    "het", "een", "van", "voor", "niet", "ook", "maar", "naar", "aan", "bij", "zijn", "wordt", "worde", "kan", "moet", "hebbe", "heeft", "wij", "jij", "deze", "dit", "als", "wat", "hoe", "nog", "wel", "geen",
+];
+
+/// A small letter without its mark: many people type `arsiv` for `arşiv` and `uber` for `über`.
+pub fn plain(sign: char) -> Option<char> {
+    Some(match sign {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ą' | 'ă' => 'a',
+        'ç' | 'ć' | 'č' => 'c',
+        'è' | 'é' | 'ê' | 'ë' | 'ę' | 'ě' => 'e',
+        'ğ' => 'g',
+        'ì' | 'í' | 'î' | 'ï' | 'ı' => 'i',
+        'ł' => 'l',
+        'ñ' | 'ń' | 'ň' => 'n',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ő' => 'o',
+        'ř' => 'r',
+        'ß' | 'ś' | 'ş' | 'š' | 'ș' => 's',
+        'ț' | 'ť' => 't',
+        'ù' | 'ú' | 'û' | 'ü' | 'ů' | 'ű' => 'u',
+        'ý' | 'ÿ' => 'y',
+        'ź' | 'ż' | 'ž' => 'z',
+        // What stands alone after a letter, as the small form of `İ` has it.
+        '\u{300}'..='\u{36f}' => return None,
+        _ => sign,
+    })
+}
+
 /// The words of a text by which another one about the same thing is found:
 /// `resetLinkExpired` holds three, and `passwords` is `password`.
 pub fn stems(text: &str) -> BTreeSet<String> {
-    const LONG: usize = 6;
+    // Long enough to tell `price` from `print`, short enough for `kapanıyor` and `kapansın`.
+    const LONG: usize = 5;
     let mut words = vec![String::new()];
     let mut small = false;
-    for sign in text.chars() {
+    for sign in text.chars().filter(|sign| !('\u{300}'..='\u{36f}').contains(sign)) {
         if !sign.is_alphanumeric() || sign.is_uppercase() && small {
             words.push(String::new());
         }
         small = sign.is_lowercase();
         if sign.is_alphanumeric() && let Some(word) = words.last_mut() {
-            word.extend(sign.to_lowercase());
+            word.extend(sign.to_lowercase().filter_map(plain));
         }
     }
     let stem = |word: String| {
@@ -85,7 +122,7 @@ impl Request {
         // A word of every third text says what the project is about. A rarer one still tells two of them apart.
         let common = (before.len() / 3).max(6);
         let value = |count: usize| (before.len() as f64 / count as f64).ln();
-        let words = asked.into_iter().map(|word| (of(&word), word)).filter(|(count, _)| (1..=common).contains(count)).map(|(count, word)| (word, value(count)));
+        let words = asked.into_iter().filter(|word| !EMPTY.contains(&word.as_str())).map(|word| (of(&word), word)).filter(|(count, _)| (1..=common).contains(count)).map(|(count, word)| (word, value(count)));
         Some(Self { words: words.collect() })
     }
 
@@ -112,8 +149,10 @@ mod tests {
 
     #[test]
     fn words_are_found_by_their_beginning() {
-        assert_eq!(stems("resetLinkExpired, the passwords!"), ["=passw", "expire", "link", "reset", "the"].map(String::from).into());
+        assert_eq!(stems("resetLinkExpired, the passwords!"), ["=passw", "expir", "link", "reset", "the"].map(String::from).into());
         assert!(stems("Şifreler").contains("=passw") && !stems("ivan").contains("=tax"));
+        assert_eq!(stems("Arşiv menüsü İÇİN"), stems("arsiv menusu icin"));
+        assert_eq!(stems("arşiv"), stems("ars\u{327}iv"), "a mark may stand behind its letter");
     }
 
     #[test]

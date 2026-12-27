@@ -7,6 +7,7 @@ mod comments;
 mod facts;
 mod git;
 mod init;
+mod lasting;
 mod packages;
 mod plan;
 mod report;
@@ -15,9 +16,10 @@ mod run;
 mod said;
 mod settled;
 mod split;
+mod spoken;
 
 use std::collections::BTreeSet;
-use std::io::Read;
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -132,11 +134,13 @@ enum Command {
         #[arg(long)]
         agent: String,
     },
-    /// Keep decisions in `.unsaid`, so that `review` stays silent until the code differs.
+    /// Keep decisions in `.unsaid`. Without any, it shows the rules you said in earlier sessions, to keep some of them.
     Settle {
         /// For example `"max attempts = 5"`, `"limit in src/ = 20"`, `"package zod = no"` or `"file .github/workflows = no"`.
-        #[arg(required = true)]
         decisions: Vec<String>,
+        /// Keep these of the rules you said, by their number in the list.
+        #[arg(long, value_delimiter = ',', value_name = "NUMBER")]
+        said: Vec<usize>,
         #[arg(long, default_value = ".")]
         repo: PathBuf,
     },
@@ -321,10 +325,16 @@ fn start() -> anyhow::Result<ExitCode> {
             }
             found.into_iter().for_each(|saying| println!("{}", said::line(saying)));
         }
-        Command::Settle { decisions, repo } => {
+        Command::Settle { decisions, said, repo } => {
             let repo = hook::project(&repo.canonicalize()?);
             let read = |line: &String| Rule::read(line, &repo).with_context(|| format!("write `{line}` as `name = value`"));
-            let rules = decisions.iter().map(read).collect::<anyhow::Result<Vec<_>>>()?;
+            let mut rules = decisions.iter().map(read).collect::<anyhow::Result<Vec<_>>>()?;
+            if !said.is_empty() || rules.is_empty() {
+                rules.extend(spoken(&repo, said)?);
+            }
+            if rules.is_empty() {
+                return Ok(ExitCode::SUCCESS);
+            }
             println!("kept in {}", settled::settle(&repo, &rules)?.display());
             rules.iter().filter_map(Rule::limits).for_each(|limits| println!("{limits}"));
         }
@@ -341,6 +351,36 @@ fn start() -> anyhow::Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The rules the user said and has not kept yet: those with these numbers, or
+/// the ones they choose from the list. Without a terminal the list is all there is.
+fn spoken(repo: &Path, mut wanted: Vec<usize>) -> anyhow::Result<Vec<Rule>> {
+    let settled = Settled::open(repo)?;
+    let kept = |text: &str| settled.rules().iter().any(|rule| rule.question.eq_ignore_ascii_case(text));
+    let rules: Vec<said::Saying> = said::rules(repo, BRIEF_RULE).into_iter().filter(|rule| !kept(&rule.text)).collect();
+    if rules.is_empty() {
+        eprintln!("no rule that you said in {} is waiting to be kept", repo.display());
+        return Ok(Vec::new());
+    }
+    if wanted.is_empty() {
+        println!("You said this in earlier sessions. Kept in `.unsaid`, it holds for everyone who works here:");
+        for (at, rule) in rules.iter().enumerate() {
+            println!("{:>3}  {}  {}", at + 1, rule.at.get(..10).unwrap_or_default(), rule.text);
+        }
+        if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+            println!("`unsaid settle --said 1,3` keeps the first and the third.");
+            return Ok(Vec::new());
+        }
+        print!("Keep which? (1 3 4, or enter for none) ");
+        std::io::stdout().flush()?;
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        let numbers = answer.split([' ', ',']).map(str::trim).filter(|number| !number.is_empty());
+        wanted = numbers.map(|number| number.parse().with_context(|| format!("`{number}` is not a number of the list"))).collect::<anyhow::Result<_>>()?;
+    }
+    let pick = |number: usize| number.checked_sub(1).and_then(|at| rules.get(at)).map(|rule| Rule::spoken(&rule.text)).with_context(|| format!("the list has no number {number}"));
+    wanted.into_iter().map(pick).collect()
 }
 
 /// Goes through the conversations that may have touched a project, each with its subagents.
@@ -434,7 +474,11 @@ fn nudge(agent: &str, payload: &str) -> anyhow::Result<Option<String>> {
         return Ok(said::recall(&repo, asked, &agent_sessions::seek::log(&payload)).map(|text| agent_sessions::reply::reply(agent, &payload, &text)));
     }
     let settled = Settled::open(&repo)?;
-    let mut lines: Vec<String> = settled.rules().iter().map(|rule| format!("- {rule}")).filter(|line| brief(line)).collect();
+    let passed = |rule: &&Rule| if rule.is_spoken() { rule.question.chars().count() <= BRIEF_RULE } else { brief(&format!("- {rule}")) };
+    let mut lines: Vec<String> = settled.rules().iter().filter(passed).map(|rule| format!("- {rule}")).collect();
+    let said = said::tell(&repo, lines.iter().map(|line| line.chars().count() + 1).sum());
+    // A rule that is told in the words around it needs no second line.
+    lines.retain(|line| line.contains(" = ") || !said.as_ref().is_some_and(|said| said.contains(&line[2..])));
     if lines.len() > MOST {
         let more = lines.len() - MOST;
         lines.truncate(MOST);
@@ -442,7 +486,7 @@ fn nudge(agent: &str, payload: &str) -> anyhow::Result<Option<String>> {
     }
     let own = (!lines.is_empty()).then(|| format!("This project keeps these decisions in `.unsaid`. Hold the code you write to them. Ask the user before you use another answer, and keep what they choose with `unsaid settle \"name = value\"`:\n{}", lines.join("\n")));
     let settled = own.into_iter().chain(below(Path::new(folder))).collect::<Vec<_>>().join("\n");
-    let text = said::tell(&repo, settled.chars().count()).into_iter().chain(Some(settled).filter(|text| !text.is_empty())).collect::<Vec<_>>().join("\n\n");
+    let text = said.into_iter().chain(Some(settled).filter(|text| !text.is_empty())).collect::<Vec<_>>().join("\n\n");
     if text.is_empty() {
         return Ok(None);
     }
@@ -453,8 +497,11 @@ fn nudge(agent: &str, payload: &str) -> anyhow::Result<Option<String>> {
 /// with the repository, so only short answers get through, not a page of
 /// someone's instructions.
 fn brief(text: &str) -> bool {
-    text.len() <= 100
+    text.chars().count() <= 100
 }
+
+/// A rule in someone's own words is a sentence, so it may be a little longer.
+const BRIEF_RULE: usize = 160;
 
 /// Names the repositories directly in a folder that keep decisions, for an agent that starts above them.
 fn below(folder: &Path) -> Option<String> {
@@ -489,9 +536,12 @@ fn gate(payload: &str) -> anyhow::Result<Option<String>> {
     // Agents hide errors often, so naming each would be noise. Those are for `review`.
     let telling = |choice: &Choice| matches!(choice.kind, Kind::Value | Kind::Package) && choice.rule && !choice.mentioned;
     let mut open: Vec<(&Path, &Choice)> = reviews.iter().flat_map(|(root, review)| review.choices.iter().map(|choice| (root.as_path(), choice))).collect();
+    let rules = said::definite(&home);
+    let against = spoken::against(&session, &home, &open, &rules);
     // What you answered after the agent named it is not brought up again.
     open.retain(|(_, choice)| if choice.settled.is_some() { !choice.answered } else { telling(choice) });
-    if open.is_empty() {
+    open.retain(|(_, choice)| !against.iter().any(|line| line.starts_with(&format!("- {choice} in "))));
+    if open.is_empty() && against.is_empty() {
         return Ok(None);
     }
     open.sort_by_key(|(_, choice)| choice.settled.is_none());
@@ -513,10 +563,12 @@ fn gate(payload: &str) -> anyhow::Result<Option<String>> {
         let folders: BTreeSet<String> = open[MOST..].iter().map(|(root, _)| format!("`unsaid review --repo '{}'`", root.display().to_string().replace('\'', r"'\''"))).collect();
         lines.push(format!("- and {} more; {} lists them all", open.len() - MOST, folders.into_iter().collect::<Vec<_>>().join(" and ")));
     }
-    let reason = format!(
+    let against = (!against.is_empty()).then(|| format!("This goes against what the user said in an earlier session. Put it right, unless the user has asked for it since, and say what you did:\n{}", against.join("\n")));
+    let open = (!lines.is_empty()).then(|| format!(
         "{UNHEARD} Name each one in one short closing message, so the user can change it. Correct only those the user decided otherwise, unless the user has asked for the new value since; leave the rest of the code as it is.\n{}",
         lines.join("\n")
-    );
+    ));
+    let reason = [against, open].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
     Ok(Some(serde_json::json!({ "decision": "block", "reason": reason }).to_string()))
 }
 

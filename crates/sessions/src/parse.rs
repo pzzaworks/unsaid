@@ -137,6 +137,8 @@ pub fn claude(file: &Path) -> anyhow::Result<Session> {
             Some("attachment") if record["attachment"]["type"] == "queued_command" => {
                 log.push(words(&record["attachment"], text_of(&record["attachment"]["prompt"])));
             }
+            // A limit or a lost connection, in the agent's place.
+            Some("assistant") if record["isApiErrorMessage"] == true => log.push(EventKind::Notice(user_text(content))),
             Some("assistant") => {
                 for part in content.as_array().into_iter().flatten() {
                     match part["type"].as_str() {

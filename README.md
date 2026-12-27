@@ -75,7 +75,7 @@ Unsaid reads it. Every new session starts with what you typed in the earlier one
 What makes it work:
 
 - **Nobody has to decide what matters.** An agent's own memory keeps what the agent took for important. Unsaid keeps what you typed.
-- **The latest word wins.** Your words arrive in the order you said them, so 45 minutes beats the 20 from last week.
+- **The latest word wins.** You said 20 minutes last week and 45 today: agents hear 45. Where it is not certain that one replaces the other, they hear both, with the dates.
 - **The old rule comes with the new request.** When there is too much to tell at the start, the rule you need arrives as you ask for something it belongs to.
 - **The same for every agent.** What you told Claude Code holds in OpenCode too, because both read it from the same place.
 
@@ -83,13 +83,14 @@ Some things you never said to anyone. An agent settles those alone, and the next
 
 ## Features
 
-- **Remembers what you said.** After `unsaid init`, every session and subagent starts with your own words from earlier sessions. Rules that sound lasting come first. What does not fit comes along with the request it belongs to, or is found with `unsaid said <words>`.
+- **Remembers what you said.** After `unsaid init`, every session and subagent starts with your own words from earlier sessions. Rules come first, in your words, and errands that are over stay out. What does not fit comes along with the request it belongs to, or is found with `unsaid said <words>`.
 - **Nothing to maintain.** It reads the logs your agents keep anyway. `unsaid said --forget <words>` takes something back.
 - **Your words only.** What an agent claims you said does not count. Pasted text and code are left out, and so is what looks like a password or a key.
 - **After the work.** `unsaid review` reads a finished session and separates what you said, what the project already had and what the agent decided alone: limits, times, sizes, new packages, hidden errors and written assumptions. Subagents included.
 - **The whole change.** `unsaid review --since main` reads what git says changed, and also lists what no session explains.
 - **Without asking.** A stop hook has Claude Code and Codex name those values before they finish.
-- **Decide once.** `unsaid settle` keeps your answer in the repository, and code that differs is reported, whoever wrote it.
+- **Holds the work to your word.** The same hook sends an agent back once when its code goes against something you said in an earlier session: another number, a package you turned down, a file you wanted left alone.
+- **Decide once.** `unsaid settle` keeps your answer in the repository, and code that differs is reported, whoever wrote it. Run without a decision, it lists the rules you said in your sessions, and you pick the ones to keep.
 - **Coin flips.** One agent, asked twice, answers twice. Your next run may land on the other side.
 - **Habits.** Each agent is sure of itself, and they differ. You got the taste of whichever one you picked.
 - **Shared guesses.** They all agree, and you never said it. The easiest kind to miss.
@@ -156,7 +157,7 @@ unsaid ask "Add retries to the client" --agents claude,codex -n 3 --brief
 | --- | --- |
 | `unsaid said [words]` | Shows what you said in earlier sessions of this project, or only what holds these words. `--forget` stops telling agents those messages |
 | `unsaid review` | Reads a session that already ran and lists what the agent decided and you never said |
-| `unsaid settle <decision>...` | Keeps decisions in `.unsaid`, such as `"max retries = 5"` |
+| `unsaid settle [decision]...` | Keeps decisions in `.unsaid`, such as `"max retries = 5"`. Without one, it lists the rules you said, and `--said 1,3` keeps those |
 | `unsaid ask <prompt>` | Runs the prompt with every agent and compares the results |
 | `unsaid plan <prompt>` | Asks every agent only for the decisions it would make, without any code |
 | `unsaid compare` | Compares results you already have: folders that started from the same base |
@@ -167,7 +168,14 @@ unsaid ask "Add retries to the client" --agents claude,codex -n 3 --brief
 
 `unsaid said` reads every session that your agents have on disk for this project, its other worktrees included. A session started in a folder above counts for what it did here.
 
-The start of a session has room for about 9,000 characters. Messages that sound lasting go first: those with a number or with words such as "always", "never" and "from now on", in several languages. The rest is filled with the newest ones, and a long message is shortened. The others are compared with each request: those that share its less common words, or their translation, come along with it. The agent is also told how to look them up.
+The start of a session has room for about 9,000 characters. Sentences that sound like a rule go first, without the errand they were said in: "add a price column, money is always whole cents" becomes the second half. A rule that a later one replaces is left out. The others are compared with each request: those that share its less common words, or their translation, come along with it. The agent is also told how to look them up.
+
+What sounds like a rule is decided by a table of word weights, 32 KB, that is part of the program. It was learnt from made-up messages in several languages, which are in [`scripts/lasting`](scripts/lasting) with the script that made it. No language model runs, and nothing is sent anywhere. It is a guess: a rule that sounds like an errand can be missed, and then it still comes along with the request it belongs to. To be sure of one, keep it:
+
+```bash
+unsaid settle                        # the rules it found, with numbers
+unsaid settle --said 1,3             # keep these two in .unsaid
+```
 
 Your words stay on your machine and go only to the agent you start. Messages that hold something like a key, a token or a password lose that part. This works by pattern, so read `unsaid said` once before you share a machine or a recording.
 
@@ -219,6 +227,7 @@ Write an answer the way you would say it: `"lock window = 15 minutes"` covers a 
 | `package zod = no` | A package you do not want |
 | `file .github/workflows = no` | A file or folder you do not want |
 | `on error = throw` | No error may be hidden |
+| `- money is always whole cents` | A rule in your own words. Agents are told, and it is not checked |
 
 A path is read as in `.gitignore`. It has a slash or a dot in it, or, behind `in`, is the name of a file or folder that is there. The line that names the nearest place counts. Any other line, such as `region = eu` or `max retries = not 3`, is told to the agents and not checked, and `settle` says so. Your own comments in `.unsaid` stay as they are. Commit it, and everyone's sessions are held to it.
 
@@ -285,7 +294,7 @@ unsaid plan "Add retries to fetchUser in client.mjs when the request fails" \
 
 A split or a shared answer is claimed only for questions the agents named alike. Answers in different words are listed side by side for you to judge, and a question that one agent alone raised is listed as that. A plan is what an agent says it would do. What it really does is what `ask` reads.
 
-After the work, a stop hook reads what the agent wrote. If it picked a limit, a time or a package that neither you nor the project gave, and did not tell you, it is sent back once to say so. It also hears when the code differs from what you settled, unless you asked for that very value. Once the agent has told you and you wrote again, it is not brought up a second time. Each file is held to the `.unsaid` of the repository it lies in, wherever the agent was started. A repository outside that folder counts only if it keeps decisions, or is another working tree of the same one.
+After the work, a stop hook reads what the agent wrote. If it picked a limit, a time or a package that neither you nor the project gave, and did not tell you, it is sent back once to say so. It also hears when the code differs from what you settled, unless you asked for that very value. The same goes for what you said in an earlier session, where that is definite: another number for the same thing, a package you turned down, or a file you wanted left alone. Once the agent has told you and you wrote again, it is not brought up a second time. Each file is held to the `.unsaid` of the repository it lies in, wherever the agent was started. A repository outside that folder counts only if it keeps decisions, or is another working tree of the same one.
 
 Every session starts with what you said in earlier ones. If you want a rule checked as well, or shared with others, settle it: the decisions in `.unsaid` are told at the start too, and the code is held to them afterwards. It is asked to keep your new answers with `unsaid settle`. Started in a folder with repositories directly in it, the agent hears which of them keep decisions, and reads the file before it writes there.
 
