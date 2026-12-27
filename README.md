@@ -156,6 +156,25 @@ unsaid ask "Add retries to the client" --agents claude,codex -n 3 --brief
 > [!WARNING]
 > Agents run without stopping for permission. A copy protects your working tree, but it is not a sandbox, so only ask what you would let the agent do unattended.
 
+## As a plugin
+
+Instead of `unsaid init`, you can add Unsaid as a plugin. For Claude Code and Codex, [install](#installation) the program first, since the plugin runs it.
+
+```bash
+# Claude Code
+claude plugin marketplace add pzzaworks/unsaid
+claude plugin install unsaid@unsaid
+
+# Codex, then trust the hooks once under /hooks
+codex plugin marketplace add pzzaworks/unsaid
+codex plugin add unsaid@unsaid
+
+# OpenCode, which gets the program by itself
+opencode plugin add unsaid-cli
+```
+
+The plugin has the same hooks as `init`, and a skill that tells the agent when to ask `unsaid`. Where both are set up, only the hooks of `init` answer, so nothing is told twice. [`plugin`](plugin) holds all of it.
+
 ## Commands
 
 | Command | What it does |

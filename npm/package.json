@@ -9,10 +9,14 @@
     "url": "git+https://github.com/pzzaworks/unsaid.git"
   },
   "type": "module",
+  "exports": "./plugin.mjs",
   "bin": {
     "unsaid": "run.mjs"
   },
   "files": [
+    "opencode.mjs",
+    "plugin.mjs",
+    "program.mjs",
     "run.mjs"
   ],
   "engines": {
@@ -23,7 +27,9 @@
     "coding-agent",
     "claude-code",
     "codex",
-    "cli"
+    "cli",
+    "opencode",
+    "opencode-plugin"
   ],
   "publishConfig": {
     "access": "public"

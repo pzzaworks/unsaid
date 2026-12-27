@@ -1,0 +1,38 @@
+{
+  "name": "unsaid",
+  "version": "0.5.5",
+  "description": "Tells every coding agent session what you said in earlier ones, and tells you what your agent decided without asking.",
+  "author": {
+    "name": "Pzzaworks",
+    "url": "https://pzza.works"
+  },
+  "homepage": "https://unsaid.pzza.works",
+  "repository": "https://github.com/pzzaworks/unsaid",
+  "license": "MIT",
+  "keywords": [
+    "memory",
+    "rules",
+    "decisions",
+    "sessions",
+    "hooks"
+  ],
+  "skills": "./skills/",
+  "hooks": "./hooks/codex.json",
+  "interface": {
+    "displayName": "Unsaid",
+    "shortDescription": "What you said before, kept",
+    "longDescription": "Tells every coding agent session what you said in earlier ones, and tells you what your agent decided without asking.",
+    "developerName": "Pzzaworks",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Read"
+    ],
+    "websiteURL": "https://unsaid.pzza.works",
+    "defaultPrompt": [
+      "What did I say about this in earlier sessions?",
+      "What did you decide that I never asked for?"
+    ],
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png"
+  }
+}

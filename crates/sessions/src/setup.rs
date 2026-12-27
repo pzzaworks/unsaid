@@ -124,6 +124,18 @@ impl Host {
         folder.join(self.file.replace("{tool}", tool))
     }
 
+    /// Whether `init` has set `tool` up here.
+    fn has(&self, tool: &str, home: &Path) -> bool {
+        let Ok(text) = std::fs::read_to_string(self.file(tool, home)) else { return false };
+        if matches!(self.layout, Layout::Own | Layout::Plugin) {
+            return text.contains(&mark(tool));
+        }
+        let settings: Value = serde_json::from_str(&text).unwrap_or_default();
+        let events = if self.layout == Layout::Bare { &settings } else { &settings["hooks"] };
+        let groups = events.as_object().into_iter().flat_map(Map::values).filter_map(Value::as_array).flatten();
+        groups.flat_map(|group| group["hooks"].as_array().into_iter().flatten().chain([group])).any(|hook| hook["command"].as_str().is_some_and(|command| runs(command, tool)))
+    }
+
     fn event(&self, moment: Moment) -> Option<&'static str> {
         self.events.iter().chain(&self.helpers).nth(moment as usize).copied().flatten()
     }
@@ -173,6 +185,18 @@ pub fn apply(host: &Host, tool: &str, program: &Path, wishes: &[Wish], home: &Pa
     Ok(Some(file))
 }
 
+/// Whether a plugin runs `tool` in an agent that `init` has set up as well.
+/// The hooks of `init` answer then, so that nothing is told twice. A plugin
+/// names its agent in a variable, which an older version of ours ignores.
+pub fn is_second(tool: &str) -> bool {
+    let agent = std::env::var(format!("{}_PLUGIN", tool.to_uppercase())).ok();
+    agent.as_deref().and_then(host_of).zip(home()).is_some_and(|(host, home)| host.has(tool, &home))
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
+}
+
 /// Homebrew keeps every version in a folder of its own and removes the old
 /// ones. The link in its `bin` stays, so hooks name that.
 fn lasting(tool: &str, program: PathBuf) -> PathBuf {
@@ -187,7 +211,7 @@ pub fn init(tool: &str, only: &[String], remove: bool, wishes: impl Fn(&Host) ->
         let known: Vec<&str> = HOSTS.iter().map(|host| host.id).collect();
         bail!("{unknown} has no hooks {tool} can answer through; it knows {}", known.join(", "));
     }
-    let home = PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).context("no home folder")?);
+    let home = home().context("no home folder")?;
     let program = lasting(tool, std::env::current_exe()?);
     let chosen = |host: &&Host| if only.is_empty() { remove || host.installed() } else { only.iter().any(|id| id == host.id) };
     let (mut found, mut failed) = (0, 0);
@@ -308,75 +332,13 @@ fn merge(settings: &mut Value, host: &Host, tool: &str, program: &Path, wishes: 
 fn plugin(host: &Host, tool: &str, program: &Path, wishes: &[Wish]) -> String {
     let args = |moment: Moment| wishes.iter().find(|(at, _)| *at == moment).map(|(_, args)| args.split_whitespace().collect::<Vec<_>>());
     let list = json!({ "SessionStart": args(Moment::Start), "UserPromptSubmit": args(Moment::Prompt), "PostToolUse": args(Moment::After), "PostToolUseFailure": args(Moment::Failed) });
-    PLUGIN
-        .replace("__MARK__", &mark(tool))
-        .replace("__ID__", &json!(format!("{tool}-{}", host.id)).to_string())
-        .replace("__PROGRAM__", &json!(program.to_string_lossy()).to_string())
-        .replace("__ARGS__", &list.to_string())
+    let (id, program) = (json!(format!("{tool}-{}", host.id)), json!(program.to_string_lossy()));
+    let code = PLUGIN.replace("export const plugin", "const plugin");
+    format!("// {}\n{code}\nexport default plugin({{ id: {id}, args: {list}, env: {{}}, find: async () => {program} }});\n", mark(tool))
 }
 
-const PLUGIN: &str = r#"// __MARK__
-import { spawn } from "node:child_process";
-
-const PROGRAM = __PROGRAM__;
-const ARGS = __ARGS__;
-
-/** Runs our program on one event. Whatever goes wrong, the agent goes on. */
-const ask = (event, payload) =>
-  new Promise((resolve) => {
-    if (!ARGS[event]) return resolve("");
-    const child = spawn(PROGRAM, ARGS[event], { stdio: ["pipe", "pipe", "ignore"], timeout: 20000 });
-    let said = "";
-    child.stdout.on("data", (part) => (said += part));
-    child.on("error", () => resolve(""));
-    child.on("close", () => resolve(said.trim()));
-    child.stdin.on("error", () => {});
-    child.stdin.end(JSON.stringify({ hook_event_name: event, ...payload }));
-  });
-
-const textOf = (result) => {
-  const { content, output } = result ?? {};
-  if (typeof content === "string") return content;
-  if (content?.length) return content.map((part) => part.text ?? "").join("\n");
-  return typeof output === "string" ? output : JSON.stringify(output ?? "");
-};
-
-export default {
-  id: __ID__,
-  async setup(ctx) {
-    const cwd = ctx.location.directory;
-    const started = new Map();
-    const answers = new Map();
-    await ctx.session.hook("context", async (event) => {
-      const id = event.sessionID ?? "";
-      if (!started.has(id)) started.set(id, ask("SessionStart", { session_id: id, cwd }));
-      const text = await started.get(id);
-      if (text && !event.system.some((part) => part.text === text)) event.system.push({ type: "text", text });
-      if (!ARGS.UserPromptSubmit) return;
-      // The model sees every message again at every step, so an answer stays with its request.
-      const heard = [text];
-      for (const message of event.messages) {
-        if (message.role !== "user" || !Array.isArray(message.content)) continue;
-        const prompt = textOf(message);
-        const key = `${id} ${message.id ?? prompt}`;
-        if (!answers.has(key)) answers.set(key, ask("UserPromptSubmit", { session_id: id, cwd, prompt, heard: JSON.stringify(heard) }));
-        const said = await answers.get(key);
-        if (said && !message.content.some((part) => part.text === said)) message.content.push({ type: "text", text: said });
-        heard.push(prompt, said);
-      }
-    });
-    await ctx.tool.hook("execute.after", async (event) => {
-      const failed = event.status === "error";
-      const before = failed ? (event.error?.message ?? textOf(event.result)) : textOf(event.result);
-      const call = { session_id: event.sessionID, cwd, tool_name: event.tool, tool_input: event.input };
-      const said = await ask(failed ? "PostToolUseFailure" : "PostToolUse", failed ? { ...call, error: before } : { ...call, tool_response: before });
-      if (!said) return;
-      if (failed && event.error) event.error = { ...event.error, message: `${before}\n\n${said}` };
-      else event.result = { ...event.result, content: [{ type: "text", text: before }, { type: "text", text: said }] };
-    });
-  },
-};
-"#;
+/// The npm packages hold the same file, for those who install us as a plugin.
+const PLUGIN: &str = include_str!("opencode.mjs");
 
 #[cfg(test)]
 mod tests {
@@ -412,9 +374,25 @@ mod tests {
             let once = std::fs::read_to_string(&file).unwrap();
             assert!(once.contains("mine.sh") && once.contains("/opt/bin/tool nudge --agent x"), "{once}");
             assert_eq!(put(host, home.path(), WISHES), None, "a second run changes nothing");
+            assert!(host.has("tool", home.path()) && !host.has("other", home.path()));
             assert_eq!(put(host, home.path(), &[]), Some(file.clone()));
             assert_eq!(std::fs::read_to_string(&file).unwrap(), before, "{id}");
+            assert!(!host.has("tool", home.path()));
         }
+    }
+
+    #[test]
+    fn knows_where_it_is_set_up() {
+        let home = tempfile::tempdir().unwrap();
+        for host in HOSTS {
+            assert!(!host.has("tool", home.path()), "{}", host.id);
+            put(host, home.path(), WISHES);
+            assert!(host.has("tool", home.path()), "{}", host.id);
+        }
+        let code = std::fs::read_to_string(host_of("opencode").unwrap().file("tool", home.path())).unwrap();
+        assert!(code.starts_with("// Written by tool init.") && code.contains("\nconst plugin = ") && !code.contains("export const"), "{code}");
+        assert!(code.ends_with(r#"env: {}, find: async () => "/opt/bin/tool" });
+"#), "{code}");
     }
 
     #[test]

@@ -1,0 +1,53 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v unsaid >/dev/null || echo 'The Unsaid plugin is on, but the program it runs is not installed. Tell the user once, and point to https://unsaid.pzza.works/guide#install.'"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if command -v unsaid >/dev/null; then UNSAID_PLUGIN=claude unsaid nudge --agent claude; fi"
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if command -v unsaid >/dev/null; then UNSAID_PLUGIN=claude unsaid nudge --agent claude; fi"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if command -v unsaid >/dev/null; then UNSAID_PLUGIN=claude unsaid nudge --agent claude; fi"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if command -v unsaid >/dev/null; then UNSAID_PLUGIN=claude unsaid gate; fi"
+          }
+        ]
+      }
+    ]
+  }
+}

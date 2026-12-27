@@ -312,6 +312,9 @@ fn start() -> anyhow::Result<ExitCode> {
         command @ (Command::Gate | Command::Nudge { .. }) => {
             let mut payload = String::new();
             std::io::stdin().read_to_string(&mut payload)?;
+            if setup::is_second("unsaid") {
+                return Ok(ExitCode::SUCCESS);
+            }
             // The agent's work goes on whatever happens here.
             match if let Command::Nudge { agent } = &command { nudge(agent, &payload) } else { gate(&payload) } {
                 Ok(Some(answer)) => println!("{answer}"),

@@ -1,0 +1,17 @@
+{
+  "name": "unsaid",
+  "owner": {
+    "name": "Pzzaworks",
+    "url": "https://pzza.works"
+  },
+  "description": "Tells every coding agent session what you said in earlier ones, and tells you what your agent decided without asking.",
+  "plugins": [
+    {
+      "name": "unsaid",
+      "source": "./plugin",
+      "description": "Tells every coding agent session what you said in earlier ones, and tells you what your agent decided without asking.",
+      "category": "development",
+      "homepage": "https://unsaid.pzza.works"
+    }
+  ]
+}

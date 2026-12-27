@@ -117,14 +117,14 @@ DOCKERFILE
     [ "$(printf '%s\n' "$glibc" "$NEWEST_GLIBC" | sort -V | tail -1)" = "$NEWEST_GLIBC" ] || stop "$(basename "$file") needs glibc $glibc"
   done
 
-  cp -R "$WORK/src/npm/." "$WORK/src/README.md" "$WORK/src/LICENSE" "$WORK/npm/"
+  cp -R "$WORK/src/npm/." "$WORK/src/README.md" "$WORK/src/LICENSE" "$WORK/src/crates/sessions/src/opencode.mjs" "$WORK/npm/"
   nothing_private "$WORK/out" "$WORK/npm"
 
   (cd "$WORK/out" && gzip -9 -n "$TOOL"-* && shasum -a 256 "$TOOL"-*.gz > SHA256SUMS)
   jq --arg version "$VERSION" --argjson sums "$(jq -Rn '[inputs | split("  ") | { (.[1]): .[0] }] | add' "$WORK/out/SHA256SUMS")" \
     '.version = $version | .checksums = $sums' "$WORK/src/npm/package.json" > "$WORK/npm/package.json"
   (cd "$WORK/out" && npm pack --silent --ignore-scripts "$WORK/npm" >/dev/null)
-  [ "$(tar -tzf "$WORK/out/$PACKAGE-$VERSION.tgz" | LC_ALL=C sort | tr '\n' ' ')" = "package/LICENSE package/README.md package/package.json package/run.mjs " ] ||
+  [ "$(tar -tzf "$WORK/out/$PACKAGE-$VERSION.tgz" | LC_ALL=C sort | tr '\n' ' ')" = "package/LICENSE package/README.md package/opencode.mjs package/package.json package/plugin.mjs package/program.mjs package/run.mjs " ] ||
     stop "the npm package holds files it should not"
 
   local missing
