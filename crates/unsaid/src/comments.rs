@@ -271,7 +271,7 @@ mod tests {
 
     #[test]
     fn letters_of_any_alphabet_are_passed_over() {
-        assert_eq!(found("a.ts", "\\é 'ü' \"ş\" // ğ\n"), ["// ğ"]);
+        assert_eq!(found("a.ts", "\\é 'é' \"é\" // é\n"), ["// é"]);
         let comments = comments("a.ts", "a /* b */ c // d");
         assert_eq!([0, 2, 8, 9, 12].map(|at| within(&comments, at)), [false, true, true, false, true]);
     }

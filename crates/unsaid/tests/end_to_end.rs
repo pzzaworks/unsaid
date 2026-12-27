@@ -178,13 +178,15 @@ fn a_session_starts_with_what_the_project_settled() {
         std::io::Write::write_all(&mut child.stdin.take().unwrap(), payload.as_bytes()).unwrap();
         String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
     };
-    assert!(start("claude").is_empty(), "nothing is settled yet");
+    let ask = "When the user says something that later sessions have to know";
+    assert!(start("opencode").starts_with(ask), "nothing is settled yet");
     let long = "do this ".repeat(20);
     std::fs::write(repo.path().join(".unsaid"), format!("# ours\nmax attempts = 5\npackage zod = no\nnote = {long}\n")).unwrap();
     let said: Value = serde_json::from_str(&start("claude")).unwrap();
     let said = said["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
     assert!(said.contains("- max attempts = 5\n- package zod = no") && !said.contains("do this"), "{said}");
-    assert!(start("opencode").starts_with("This project keeps"));
+    let said = start("opencode");
+    assert!(said.starts_with("This project keeps") && said.contains(ask), "{said}");
 }
 
 #[test]

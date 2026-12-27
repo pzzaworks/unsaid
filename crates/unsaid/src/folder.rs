@@ -56,6 +56,13 @@ impl Projects {
 struct Rule {
     at: String,
     text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    noted: Vec<String>,
+}
+
+/// What a rule is about, by its note where it has one: that is English in every project.
+fn subject(text: &str, noted: &[String]) -> BTreeSet<String> {
+    if noted.is_empty() { telling(text) } else { telling(&noted.join(" ")) }
 }
 
 /// The folder in which someone keeps this project beside others, and the name
@@ -80,7 +87,7 @@ pub fn everywhere(repo: &Path, own: &[Saying]) -> Vec<(Saying, usize)> {
     let Some((folder, name)) = holder(repo) else { return Vec::new() };
     let file = pages::store("unsaid-rules", &folder);
     let mut all: BTreeMap<PathBuf, Vec<Rule>> = std::fs::read_to_string(&file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-    let rules: Vec<Rule> = own.iter().map(|saying| Rule { at: saying.at.clone(), text: saying.text.clone() }).collect();
+    let rules: Vec<Rule> = own.iter().map(|saying| Rule { at: saying.at.clone(), text: saying.text.clone(), noted: saying.noted.clone() }).collect();
     let before = all.len();
     all.retain(|repo, _| repo.exists());
     if before != all.len() || all.get(repo).map_or(!rules.is_empty(), |known| *known != rules) {
@@ -90,9 +97,9 @@ pub fn everywhere(repo: &Path, own: &[Saying]) -> Vec<(Saying, usize)> {
             eprintln!("unsaid: {error:#}");
         }
     }
-    let heard: Vec<BTreeSet<String>> = own.iter().map(|saying| telling(&saying.text)).collect();
+    let heard: Vec<BTreeSet<String>> = own.iter().map(|saying| subject(&saying.text, &saying.noted)).collect();
     let others = all.iter().filter_map(|(repo, rules)| Some((holder(repo)?.1, rules))).filter(|(other, _)| *other != name);
-    let mut others: Vec<(String, &Rule, BTreeSet<String>)> = others.flat_map(|(other, rules)| rules.iter().map(move |rule| (other.clone(), rule, telling(&rule.text)))).collect();
+    let mut others: Vec<(String, &Rule, BTreeSet<String>)> = others.flat_map(|(other, rules)| rules.iter().map(move |rule| (other.clone(), rule, subject(&rule.text, &rule.noted)))).collect();
     others.sort_by(|a, b| b.1.at.cmp(&a.1.at));
     let mut out: Vec<(Saying, usize)> = Vec::new();
     let mut told: Vec<&BTreeSet<String>> = heard.iter().collect();
@@ -108,7 +115,7 @@ pub fn everywhere(repo: &Path, own: &[Saying]) -> Vec<(Saying, usize)> {
         });
         let projects = seen.values().collect::<BTreeSet<_>>().len();
         if projects > 1 {
-            out.push((Saying { at: rule.at.clone(), text: rule.text.clone(), ..Saying::default() }, projects));
+            out.push((Saying { at: rule.at.clone(), text: rule.text.clone(), noted: rule.noted.clone(), ..Saying::default() }, projects));
         }
     }
     out.sort_by_key(|(_, projects)| std::cmp::Reverse(*projects));
@@ -131,7 +138,7 @@ mod tests {
         assert_eq!(projects.touched(&format!("{{\"command\":\"cd {}/shop/shop && ls\"}}", dir.path().display())), set(&["shop"]));
         assert_eq!(projects.touched("{\"command\":\"cat blog/a.ts notes/x\"}"), set(&["blog"]));
         assert_eq!(projects.touched("{\"command\":\"cat /elsewhere/blog/a.ts\"}"), set(&[]));
-        assert_eq!(projects.named("Shop'ta ve blogdaki yazilar"), set(&["blog", "shop"]));
+        assert_eq!(projects.named("the texts of Shop's and of blog-posts"), set(&["blog", "shop"]));
         assert_eq!(projects.named("a workshop"), set(&[]));
         assert!(Projects::inside(&dir.path().join("blog")).is_none(), "a repository is one project");
         assert!(Projects::inside(&dir.path().join("notes")).is_none());

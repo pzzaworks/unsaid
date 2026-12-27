@@ -84,12 +84,13 @@ Some things you never said to anyone. An agent settles those alone, and the next
 ## Features
 
 - **Remembers what you said.** After `unsaid init`, every session and subagent starts with your own words from earlier sessions. Rules come first, in your words, and errands that are over stay out. A request brings at most eight more that are about it, and none when nothing is. The rest is found with `unsaid said <words>`.
+- **Any language.** Your agent speaks yours, so it does the language work: when you say something that lasts, it ends its reply with one plain English line, `Noted: Prices are in cents.` Later sessions get your own words with that line beside them, and a request in English finds what you said in Japanese.
 - **One folder, many projects.** Start your agent above several repositories and name one of them: what you said about the others stays out. A rule that you gave in two or more of them is offered to the next one too.
 - **Knows when a word is over.** "For now" and "this week" end by themselves. A rule you had to repeat is one line that says how often.
 - **Asks when you said both.** Where two of your rules cannot both hold and nothing tells which one does, the agent is told to ask you before it starts.
 - **Tells you how it went.** When the work is done, one line says how many of your earlier rules it had to do with, how many are kept, and which is not.
 - **Nothing to maintain.** It reads the logs your agents keep anyway. `unsaid said --forget <words>` takes something back.
-- **Your words only.** What an agent claims you said does not count. Pasted text and code are left out, and so is what looks like a password or a key.
+- **Your words first.** What an agent noted always stands beside the words it answered, marked as the agent's. A note after a bare "ok" is left out. Pasted text and code are left out, and so is what looks like a password or a key.
 - **After the work.** `unsaid review` reads a finished session and separates what you said, what the project already had and what the agent decided alone: limits, times, sizes, new packages, hidden errors and written assumptions. Subagents included.
 - **The whole change.** `unsaid review --since main` reads what git says changed, and also lists what no session explains.
 - **Without asking.** A stop hook has Claude Code and Codex name those values before they finish.
@@ -159,7 +160,7 @@ unsaid ask "Add retries to the client" --agents claude,codex -n 3 --brief
 
 | Command | What it does |
 | --- | --- |
-| `unsaid said [words]` | Shows what you said in earlier sessions of this project, or only what holds these words. `--why` says for each message when it is told and why, and `--forget` stops telling agents those messages |
+| `unsaid said [words]` | Shows what you said in earlier sessions of this project, or only what holds these words, or shares the rarest of them. `--why` says for each message when it is told and why, and `--forget` stops telling agents those messages |
 | `unsaid review` | Reads a session that already ran and lists what the agent decided and you never said |
 | `unsaid settle [decision]...` | Keeps decisions in `.unsaid`, such as `"max retries = 5"`. Without one, it lists the rules you said, and `--said 1,3` keeps those |
 | `unsaid ask <prompt>` | Runs the prompt with every agent and compares the results |
@@ -172,11 +173,19 @@ unsaid ask "Add retries to the client" --agents claude,codex -n 3 --brief
 
 `unsaid said` reads every session that your agents have on disk for this project, its other worktrees included. A session started in a folder above counts for what it did here.
 
-The start of a session has room for about 9,000 characters. Sentences that sound like a rule go first, without the errand they were said in: "add a price column, money is always whole cents" becomes the second half. A rule that a later one replaces is left out. The others are compared with each request: at most eight that share its less common words, or their translation, come along with it. The agent is also told how to look them up.
+The start of a session has room for about 9,000 characters. Sentences that sound like a rule go first, without the errand they were said in: "add a price column, money is always whole cents" becomes the second half. A rule that a later one replaces is left out. The others are compared with each request: at most eight that share its less common words come along with it. The agent is also told how to look them up.
 
 A rule with an end, such as "for now" or "until Friday", is told for that long: a day, a week or three weeks. "From today on" has none. In a folder that holds several repositories, each line says which of them it was about, as far as the session shows it.
 
-What sounds like a rule is decided by a table of word weights, 64 KB, that is part of the program. It was learnt from made-up messages in several languages, tidy ones and hurried ones, which are in [`scripts/lasting`](scripts/lasting) with the script that made it. No language model runs, and nothing is sent anywhere. It is a guess: a rule that sounds like an errand can be missed, and then it still comes along with the request it belongs to. To be sure of one, keep it:
+What counts as a rule is settled by the agent you talk to. As its session starts, Unsaid asks it for one line at the end of a reply in which you said something that later sessions have to know:
+
+```text
+Noted: Reset links are valid for 45 minutes.
+```
+
+The line is English whatever you speak, so it can be searched, compared with a later one and held against the code. It is shown beside your own words, as in `- 2026-12-26: <your words> [the agent noted: Reset links are valid for 45 minutes.]`, and left out where it only repeats them. The stop hook holds code to a note only when its numbers are those you typed, or when you typed none. When a request in another language finds nothing by its words, the agent is told once that `unsaid said <words in English>` searches the notes.
+
+Sessions without such a line, older ones for example, are judged by a table of word weights, 64 KB, that is part of the program. It was learnt from made-up messages in several languages, tidy ones and hurried ones, so it judges a sentence in any of them by its words. The English ones are in [`scripts/lasting`](scripts/lasting) with the script that made it, and the others are part of release 0.5.3. Unsaid itself runs no language model and sends nothing anywhere. The table makes a guess: a rule that sounds like an errand can be missed, and then it still comes along with the request it belongs to. To be sure of one, keep it:
 
 ```bash
 unsaid settle                        # the rules it found, with numbers
@@ -301,7 +310,7 @@ unsaid plan "Add retries to fetchUser in client.mjs when the request fails" \
 
 A split or a shared answer is claimed only for questions the agents named alike. Answers in different words are listed side by side for you to judge, and a question that one agent alone raised is listed as that. A plan is what an agent says it would do. What it really does is what `ask` reads.
 
-After the work, a stop hook reads what the agent wrote. If it picked a limit, a time or a package that neither you nor the project gave, and did not tell you, it is sent back once to say so. It also hears when the code differs from what you settled, unless you asked for that very value. The same goes for what you said in an earlier session, where that is definite: another number for the same thing, a package you turned down, or a file you wanted left alone. Once the agent has told you and you wrote again, it is not brought up a second time. Each file is held to the `.unsaid` of the repository it lies in, wherever the agent was started. A repository outside that folder counts only if it keeps decisions, or is another working tree of the same one.
+After the work, a stop hook reads what the agent wrote. If it picked a limit, a time or a package that neither you nor the project gave, and did not tell you, it is sent back once to say so. It also hears when the code differs from what you settled, unless you asked for that very value. The same goes for what you said in an earlier session, where that is definite: another number for the same thing, a package you turned down, or a file you wanted left alone. It reads that in your English words or in the line the agent noted, so a rule given in any language can be checked. Once the agent has told you and you wrote again, it is not brought up a second time. Each file is held to the `.unsaid` of the repository it lies in, wherever the agent was started. A repository outside that folder counts only if it keeps decisions, or is another working tree of the same one.
 
 Every session starts with what you said in earlier ones. If you want a rule checked as well, or shared with others, settle it: the decisions in `.unsaid` are told at the start too, and the code is held to them afterwards. It is asked to keep your new answers with `unsaid settle`. Started in a folder with repositories directly in it, the agent hears which of them keep decisions, and reads the file before it writes there.
 
@@ -343,7 +352,7 @@ A small web shop with nine pasts of 200 messages each and 17 rules somewhere in 
 | Rules kept, Qwen4 Max, has none | 3 of 23 | 23 of 23 |
 | Rules kept, DeepSeek V4.1 Flash, has none | 9 of 23 | 23 of 23 |
 
-With its memory on, Opus lost rules in two of the nine pasts, always those of which that memory had no note. A session with it cost $0.16 with Unsaid and $0.13 without. With 600 more messages in two of the pasts, Opus kept 43 of 46 rules with its memory on and 8 of 46 with it off, and all 46 with Unsaid both times. In nine other projects with 100, 300 or 600 messages, the rule that a request needs reached the agent in 10,003 of 10,125 cases. Full write-up: [Said in passing](https://unsaid.pzza.works/research/said-in-passing).
+With its memory on, Opus lost rules in two of the nine pasts, always those of which that memory had no note. A session with it cost $0.16 with Unsaid and $0.13 without. With 600 more messages in two of the pasts, Opus kept 43 of 46 rules with its memory on and 8 of 46 with it off, and all 46 with Unsaid both times. In nine other projects with 100, 300 or 600 messages, the rule that a request needs reached the agent in 10,004 of 10,125 cases. In ten languages and six scripts, Opus noted the rule in all 20 sessions that gave one, and noted nothing in the 12 that gave none. Full write-up: [Said in passing](https://unsaid.pzza.works/research/said-in-passing).
 
 Ten short sessions with Opus 5.6 on a small login server. In most of them we dropped a rule on the way, while asking for something else: 14 characters for a password, 3 tries and then 10 minutes, 45 minutes for a reset link after it had been 20. Then new sessions built four features, three times each, and we started every server and tried the rules:
 

@@ -1,13 +1,14 @@
 // Learns which sentences hold beyond their day, and writes the table that src/lasting.rs reads.
-// messages.jsonl holds made-up messages; where one has a rule in it, `rule` is that part of the text.
-// node scripts/lasting/learn.mjs          prints how well it tells them apart in projects it has not seen
-// node scripts/lasting/learn.mjs --write  writes the table
+// messages.jsonl holds made-up messages in English; where one has a rule in it, `rule` is that part of the text.
+// Further files of the same form, named behind the script, are learnt from as well, such as messages in other languages.
+// node scripts/lasting/learn.mjs [files]          prints how well it tells them apart in projects it has not seen
+// node scripts/lasting/learn.mjs --write [files]  writes the table
 import fs from 'node:fs';
 
 const SIZE = 1 << 16, L2 = 2e-7;
 const TABLE = new URL('../../crates/unsaid/src/lasting.bin', import.meta.url);
 
-/** As in said.rs: a dot inside `6.90` or `a.ts` ends none. */
+/** As in script.rs: a dot inside `6.90` or `a.ts` ends none. */
 function sentences(text) {
   const parts = [];
   let from = 0;
@@ -15,7 +16,7 @@ function sentences(text) {
   let at = 0;
   signs.forEach((sign, i) => {
     const end = at + sign.length, next = signs[i + 1];
-    if ('。！？'.includes(sign) || ('.!?;'.includes(sign) && (next === undefined || /\s/.test(next)))) { parts.push(text.slice(from, end).trim()); from = end; }
+    if (/[。！？｡؟۔।॥]/.test(sign) || (/[.!?;؛]/.test(sign) && (next === undefined || /\s/.test(next)))) { parts.push(text.slice(from, end).trim()); from = end; }
     at = end;
   });
   parts.push(text.slice(from).trim());
@@ -30,10 +31,14 @@ function hash(text) {
   return ((h ^ (h >>> 16)) >>> 0) % SIZE;
 }
 
-/** The small letters of a word without their marks, so that `düzelt` is `duzelt`. */
-const MARKS = new Map([["àáâãäåąă","a"],["çćč","c"],["èéêëęě","e"],["ğ","g"],["ìíîïı","i"],["ł","l"],["ñńň","n"],["òóôõöøő","o"],["ř","r"],["ßśşšș","s"],["țť","t"],["ùúûüůű","u"],["ýÿ","y"],["źżž","z"]].flatMap(([from, to]) => [...from].map((sign) => [sign, to])));
+/** Small letters without their marks, as `plain` in seek.rs has them. */
+const MARKS = new Map([["àáâãäåąă","a"], ["çćč","c"], ["èéêëęě","e"], ["ğ","g"], ["ìíîïı","i"], ["ł","l"], ["ñńň","n"], ["òóôõöøő","o"], ["ř","r"], ["ßśşšș","s"], ["țť","t"], ["ùúûüůű","u"], ["ýÿ","y"], ["źżž","z"], ["đ","d"], ["ẠạẢảẤấẦầẨẩẪẫẬậẮắẰằẲẳẴẵẶặ","a"], ["ẸẹẺẻẼẽẾếỀềỂểỄễỆệ","e"], ["ỈỉỊị","i"], ["ỌọỎỏỐốỒồỔổỖỗỘộỚớỜờỞởỠỡỢợơ","o"], ["ỤụỦủỨứỪừỬửỮữỰựư","u"], ["ỲỳỴỵỶỷỸỹ","y"], ["ά","α"], ["έ","ε"], ["ή","η"], ["ίϊΐ","ι"], ["ό","ο"], ["ύϋΰ","υ"], ["ώ","ω"], ["ς","σ"], ["ё","е"], ["أإآ","ا"], ["ى","ي"], ["ة","ه"]].flatMap(([from, to]) => [...from].map((sign) => [sign, to])));
 const plain = (text) => [...text.toLowerCase()].map((sign) => (/[\u0300-\u036f]/.test(sign) ? '' : MARKS.get(sign) ?? sign)).join('');
 
+/** As `is_joined` in script.rs: words that stand without spaces. */
+const DENSE = /[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
+
+/** What a sentence is made of. */
 function features(sentence, first, last, hurried = false) {
   // An address or a path is one sign: the words in it say nothing about the sentence.
   const words = plain(sentence).split(/\s+/).map((word) => ([...word].length > 3 && word.includes('/') ? '/' : word)).join(' ').match(/[\p{L}\p{N}']+|[^\s\p{L}\p{N}]/gu) ?? [], set = new Set();
@@ -42,11 +47,11 @@ function features(sentence, first, last, hurried = false) {
     set.add(`w ${w}`);
     if (i + 1 < shown.length) set.add(`b ${w} ${shown[i + 1]}`);
     if (/^\p{L}/u.test(w)) { const p = `<${w}>`, c = [...p]; for (const n of [4, 5]) for (let k = 0; k + n <= c.length; k++) set.add(`c ${c.slice(k, k + n).join('')}`); }
-    // Without spaces between words, two signs stand for one.
-    if (/[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]/.test(w)) { const c = [...w]; for (let k = 0; k + 2 <= c.length; k++) set.add(`z ${c[k]}${c[k + 1]}`); }
+    // Without spaces between words, each two signs may be one.
+    if (DENSE.test(w)) { const c = [...w]; for (let k = 0; k + 2 <= c.length; k++) set.add(`z ${c[k]}${c[k + 1]}`); }
   });
   if (shown.length) { set.add(`s ${shown[0]}`); set.add(`e ${shown.at(-1)}`); if (shown.length > 1) set.add(`s2 ${shown[0]} ${shown[1]}`); }
-  const long = shown.length;
+  const long = shown.reduce((sum, w) => sum + ([...w].length > 2 && DENSE.test(w) ? Math.ceil([...w].length / 2) : 1), 0);
   set.add(`l ${long < 4 ? 0 : long < 7 ? 1 : long < 12 ? 2 : long < 20 ? 3 : 4}`);
   set.add(first ? 'first' : 'later'); set.add(last ? 'last' : 'before'); if (/\p{N}/u.test(sentence)) set.add('number');
   return [...new Set([...set].filter((name) => !hurried || /^[wbc] /.test(name)).map(hash))];
@@ -64,7 +69,8 @@ function units(message) {
   return list.map((sentence, i) => {
     const begins = text.indexOf(sentence, at);
     at = begins + sentence.length;
-    return { x: features(sentence, i === 0, i === list.length - 1, hurried), y: from >= 0 && begins < from + rule.length && from < at ? 1 : 0 };
+    const y = from >= 0 && begins < from + rule.length && from < at ? 1 : 0;
+    return { x: features(sentence, i === 0, i === list.length - 1, hurried), y };
   });
 }
 
@@ -96,7 +102,8 @@ function auc(rows) {
   return (rank - (yes * (yes + 1)) / 2) / (yes * (rows.length - yes));
 }
 
-const messages = fs.readFileSync(new URL('messages.jsonl', import.meta.url), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+const files = [new URL('messages.jsonl', import.meta.url), ...process.argv.slice(2).filter((word) => word !== '--write')];
+const messages = files.flatMap((file) => fs.readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line)));
 if (process.argv.includes('--write')) {
   const rows = messages.flatMap(units), w = train(rows), most = Math.max(...w.subarray(0, SIZE).map(Math.abs)), step = most / 127, bytes = Buffer.alloc(8 + SIZE);
   bytes.writeFloatLE(step, 0);

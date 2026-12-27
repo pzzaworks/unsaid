@@ -6,14 +6,16 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use agent_sessions::words::{cut, hide, line as one_line, typed};
-use agent_sessions::seek::{EMPTY, Request, heard, plain, stems};
+use agent_sessions::seek::{EMPTY, Request, heard, length, stems, weight};
 use agent_sessions::{EventKind, Session, hook, pages};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::folder::{Projects, everywhere};
 use crate::lasting::{because, days, sure};
+use crate::noted::{about, adds, holds, noted};
 use crate::review::is_instructions;
+use crate::script::{digits, english, numbers, sentences};
 
 /// Agents cut a longer note from a hook, so what matters has to fit.
 const ROOM: usize = 9_000;
@@ -26,6 +28,8 @@ const WHOLE: usize = 4_000;
 const LONGEST: usize = 400;
 /// Shorter than this is "ok" or "go on".
 const SHORTEST: usize = 15;
+/// What an agent noted is a rule: it knew what was meant.
+const NOTED: f64 = 0.98;
 /// A sentence this sure to hold is told as a session starts.
 const HOLDS: f64 = 0.25;
 /// And one this sure before all others.
@@ -42,12 +46,33 @@ const CLEAR: f64 = 0.5;
 pub struct Saying {
     pub at: String,
     pub text: String,
+    /// What the agent that answered it noted of it, in English.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub noted: Vec<String>,
     /// In a folder that holds several projects, those it was about.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub about: BTreeSet<String>,
     /// How often it had been said before.
     #[serde(skip)]
     pub again: usize,
+}
+
+impl Saying {
+    /// All there is to hold work to: the user's own words, and beside them each
+    /// note whose numbers are theirs.
+    pub fn whole(&self) -> String {
+        [self.text.as_str()].into_iter().chain(self.noted.iter().map(String::as_str).filter(|note| holds(note, &self.text))).collect::<Vec<_>>().join("\n")
+    }
+
+    /// The notes that say more than the words themselves, to stand behind them.
+    pub fn beside(&self) -> String {
+        self.noted.iter().filter(|note| adds(note, &self.text)).map(|note| format!(" [the agent noted: {note}]")).collect()
+    }
+
+    /// Whether it holds these words, in lower case, in the user's language or in the note.
+    pub fn has(&self, words: &str) -> bool {
+        self.text.to_lowercase().contains(words) || self.noted.iter().any(|note| note.to_lowercase().contains(words))
+    }
 }
 
 /// The folders of one repository: its own and those of its worktrees.
@@ -98,6 +123,11 @@ fn sayings(session: &Session, roots: &[PathBuf], projects: Option<&Projects>) ->
                 open = said.is_some();
                 out.extend(said);
             }
+            // It answers these words. After an "ok" there are none that could bear a note out, so none is kept.
+            EventKind::Agent(reply) if let (true, Some((saying, _))) = (open, out.last_mut()) => {
+                let new: Vec<String> = noted(reply).into_iter().filter(|note| !saying.noted.contains(note)).collect();
+                saying.noted.extend(new);
+            }
             EventKind::Call { input, .. } if let (Place::Above(names), true, Some(last)) = (&place, open, out.last_mut()) && !last.1 => {
                 let input = input.to_string();
                 last.1 = names.iter().any(|name| input.contains(name));
@@ -109,7 +139,7 @@ fn sayings(session: &Session, roots: &[PathBuf], projects: Option<&Projects>) ->
         }
     }
     let ever = out.iter().any(|(_, here)| *here);
-    out.into_iter().filter(|(saying, here)| *here || ever && parts(&saying.text).iter().any(|part| part.sure > 0.5)).map(|(saying, _)| saying).collect()
+    out.into_iter().filter(|(saying, here)| *here || ever && parts(saying).iter().any(|part| part.sure > 0.5)).map(|(saying, _)| saying).collect()
 }
 
 /// A message as it is passed on: without what was pasted into it, and on one line.
@@ -117,7 +147,7 @@ fn tidy(text: &str) -> Option<String> {
     let own = one_line(&unpasted(&typed(text)));
     // After a command of the agent, such as `/plan`, come the words of the user.
     let own = if own.starts_with('/') { own.split_once(' ').map(|(_, rest)| rest.to_owned())? } else { own };
-    if own.chars().count() < SHORTEST || own.starts_with(['<', '{']) {
+    if length(&own) < SHORTEST || own.starts_with(['<', '{']) {
         return None;
     }
     Some(cut(&hide(&own), WHOLE))
@@ -151,15 +181,19 @@ fn forgotten(file: &Path) -> BTreeSet<String> {
 fn order(sayings: Vec<Saying>, forgotten: &BTreeSet<String>) -> Vec<Saying> {
     let mut last: BTreeMap<String, Saying> = BTreeMap::new();
     let mut times: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut notes: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for saying in sayings {
         let text = saying.text.to_lowercase();
+        let known = notes.entry(text.clone()).or_default();
+        let new: Vec<String> = saying.noted.iter().filter(|note| !known.contains(note)).cloned().collect();
+        known.extend(new);
         // A conversation that was gone on with holds its start once more.
         times.entry(text.clone()).or_default().insert(saying.at.clone());
         if !forgotten.contains(&text) && last.get(&text).is_none_or(|kept| kept.at < saying.at) {
             last.insert(text, saying);
         }
     }
-    let mut out: Vec<Saying> = last.into_iter().map(|(text, saying)| Saying { again: times[&text].len() - 1, ..saying }).collect();
+    let mut out: Vec<Saying> = last.into_iter().map(|(text, saying)| Saying { again: times[&text].len() - 1, noted: notes.remove(&text).unwrap_or_default(), ..saying }).collect();
     out.sort_by(|a, b| a.at.cmp(&b.at));
     out
 }
@@ -182,35 +216,53 @@ pub fn read(repo: &Path) -> Vec<Saying> {
 pub fn forget(repo: &Path, words: &str) -> anyhow::Result<Vec<Saying>> {
     let (mut all, file, mut forgotten) = read_with(repo);
     let words = words.to_lowercase();
-    all.retain(|saying| saying.text.to_lowercase().contains(&words));
+    all.retain(|saying| saying.has(&words));
     forgotten.extend(all.iter().map(|saying| saying.text.to_lowercase()));
     pages::write(&file, &serde_json::to_string(&forgotten)?)?;
     Ok(all)
 }
 
-/// The sentences of a message. A dot inside `6.90` or `a.ts` ends none.
-fn sentences(text: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut from = 0;
-    let mut signs = text.char_indices().peekable();
-    while let Some((at, sign)) = signs.next() {
-        let ends = matches!(sign, '。' | '！' | '？') || matches!(sign, '.' | '!' | '?' | ';') && signs.peek().is_none_or(|(_, next)| next.is_whitespace());
-        if ends {
-            out.push(text[from..at + sign.len_utf8()].trim());
-            from = at + sign.len_utf8();
-        }
+/// What was said with these words in it. Where nothing holds them as they stand,
+/// what shares the rarest of them, the best match first: an agent asks in
+/// English for what was said in any language.
+pub fn find(repo: &Path, words: &str) -> Vec<Saying> {
+    let mut all = read(repo);
+    let wanted = words.to_lowercase();
+    if all.iter().any(|saying| saying.has(&wanted)) {
+        all.retain(|saying| saying.has(&wanted));
+        return all;
     }
-    out.push(text[from..].trim());
-    out.retain(|sentence| !sentence.is_empty());
-    out
+    let past = Past::new(&all);
+    let wanted = telling(words);
+    let mut found: Vec<(f64, usize)> = past.words.iter().map(|words| wanted.intersection(words).filter_map(|word| past.worth.get(word)).sum::<f64>()).zip(0..).filter(|(value, _)| *value > 0.0).collect();
+    found.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
+    let best = found.first().map_or(0.0, |(value, _)| *value);
+    found.into_iter().take(FEW).filter(|(value, _)| value * 2.0 >= best).map(|(_, at)| all[at].clone()).collect()
 }
 
 /// A sentence, and how sure it is that it holds beyond the day it was said.
 struct Part<'a> {
     text: &'a str,
+    /// What the agent noted of it.
+    noted: Vec<&'a str>,
     sure: f64,
     /// It was said for a while, and that is over.
     over: bool,
+}
+
+impl Part<'_> {
+    /// Its words, in both languages when there are two.
+    fn stems(&self) -> BTreeSet<String> {
+        self.noted.iter().fold(stems(self.text), |mut all, note| {
+            all.extend(stems(note));
+            all
+        })
+    }
+
+    /// What can be read of it here: the note, or the words themselves.
+    fn plain(&self) -> String {
+        if self.noted.is_empty() { self.text.to_owned() } else { self.noted.join(" ") }
+    }
 }
 
 /// The day of a time as the logs have it, counted from the first of 1970.
@@ -226,12 +278,36 @@ fn today() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| (time.as_secs() / 86_400) as i64)
 }
 
-fn parts(text: &str) -> Vec<Part<'_>> {
-    let list = sentences(text);
+fn parts(saying: &Saying) -> Vec<Part<'_>> {
+    let list = sentences(&saying.text);
     let last = list.len().saturating_sub(1);
     // One that is longer than a rule was pasted.
     let judge = |(at, text): (usize, &'_ str)| if text.chars().count() > LONGEST { 0.0 } else { sure(text, at == 0, at == last) };
-    list.iter().enumerate().map(|(at, text)| Part { text, sure: judge((at, text)), over: false }).collect()
+    let mut out: Vec<Part> = list.iter().enumerate().map(|(at, text)| Part { text, noted: Vec::new(), sure: judge((at, text)), over: false }).collect();
+    let homes: Vec<Option<usize>> = saying.noted.iter().map(|note| home(note, &list)).collect();
+    if homes.contains(&None) && saying.text.chars().count() <= LONGEST {
+        // Nothing tells which sentence was meant, so the message stands as it is.
+        return vec![Part { text: &saying.text, noted: saying.noted.iter().map(String::as_str).collect(), sure: NOTED, over: false }];
+    }
+    let likely = out.iter().zip(0..).max_by(|a, b| a.0.sure.total_cmp(&b.0.sure)).map(|(_, at)| at);
+    for (note, home) in saying.noted.iter().zip(homes) {
+        if let Some(part) = home.or(likely).and_then(|at| out.get_mut(at)) {
+            part.noted.push(note);
+            part.sure = NOTED;
+        }
+    }
+    out
+}
+
+/// The sentence that a note was made from: the one that shares the most words
+/// and numbers with it. A name, a file and a number are the same in every language.
+fn home(note: &str, list: &[&str]) -> Option<usize> {
+    if list.len() < 2 {
+        return Some(0);
+    }
+    let (words, amounts) = (about(note), numbers(note));
+    let shares = |text: &str| stems(text).intersection(&words).count() + 2 * numbers(text).intersection(&amounts).count();
+    list.iter().map(|text| shares(text)).zip(0..).filter(|(count, _)| *count > 0).max_by_key(|(count, at)| (*count, std::cmp::Reverse(*at))).map(|(_, at)| at)
 }
 
 /// Whether two texts say the same thing, one of them perhaps in more words. The
@@ -248,35 +324,72 @@ pub fn telling(text: &str) -> BTreeSet<String> {
     words
 }
 
+/// The words of a text as numbers, in order, each with the square of its worth.
+/// Every message is held against every later one, so this has to be quick.
+#[derive(Default)]
+struct Weighed {
+    words: Vec<(usize, f64)>,
+    size: f64,
+}
+
+impl Weighed {
+    /// How much two texts are about the same thing, from 0 to 1.
+    fn alike(&self, other: &Self) -> f64 {
+        let (mut a, mut b) = (self.words.iter().peekable(), other.words.iter().peekable());
+        let mut shared = 0.0;
+        while let (Some((one, worth)), Some((two, _))) = (a.peek(), b.peek()) {
+            match one.cmp(two) {
+                std::cmp::Ordering::Less => _ = a.next(),
+                std::cmp::Ordering::Greater => _ = b.next(),
+                std::cmp::Ordering::Equal => {
+                    shared += worth;
+                    a.next();
+                    b.next();
+                }
+            }
+        }
+        shared / (self.size * other.size).sqrt().max(1e-9)
+    }
+}
+
 /// Everything the user said, by its words.
 struct Past<'a> {
     all: &'a [Saying],
     parts: Vec<Vec<Part<'a>>>,
     words: Vec<BTreeSet<String>>,
+    weighed: Vec<Weighed>,
+    /// The sentences of each message that were noted, by the words of their notes.
+    noted: Vec<Vec<(usize, Weighed)>>,
     /// How often each message had been said before, in these words or nearly.
     again: Vec<usize>,
     /// What a word says about a message that holds it: more, the fewer do.
     worth: BTreeMap<String, f64>,
+    /// The number of each word.
+    place: BTreeMap<String, usize>,
 }
 
 impl<'a> Past<'a> {
     fn new(all: &'a [Saying]) -> Self {
         let today = today();
-        let mut parts: Vec<Vec<Part>> = all.iter().map(|saying| parts(&saying.text)).collect();
+        let mut parts: Vec<Vec<Part>> = all.iter().map(parts).collect();
         for (parts, saying) in parts.iter_mut().zip(all) {
             let age = day(&saying.at).map_or(0, |day| today - day);
-            for part in parts.iter_mut().filter(|part| days(part.text).is_some_and(|days| age >= days)) {
+            for part in parts.iter_mut().filter(|part| days(&part.plain()).is_some_and(|days| age >= days)) {
                 (part.sure, part.over) = (0.0, true);
             }
         }
-        let words: Vec<BTreeSet<String>> = all.iter().map(|saying| stems(&saying.text)).collect();
+        let words: Vec<BTreeSet<String>> = parts.iter().map(|parts| parts.iter().flat_map(Part::stems).collect()).collect();
         let mut count: BTreeMap<String, usize> = BTreeMap::new();
         for word in words.iter().flatten() {
             *count.entry(word.clone()).or_default() += 1;
         }
         let size = all.len().max(30) as f64;
-        let worth = count.into_iter().map(|(word, count)| (word, (size / count as f64).ln())).collect();
-        let mut past = Self { all, parts, words, again: all.iter().map(|saying| saying.again).collect(), worth };
+        let place = count.keys().cloned().zip(0..).collect();
+        let worth = count.into_iter().map(|(word, count)| ((size / count as f64).ln() * weight(&word), word)).map(|(worth, word)| (word, worth)).collect();
+        let mut past = Self { all, parts, words, weighed: Vec::new(), noted: Vec::new(), again: all.iter().map(|saying| saying.again).collect(), worth, place };
+        past.weighed = past.words.iter().map(|words| past.weigh(words)).collect();
+        let notes = |parts: &Vec<Part>| parts.iter().enumerate().filter(|(_, part)| !part.noted.is_empty()).map(|(at, part)| (at, past.weigh(&part.noted.iter().flat_map(|note| about(note)).collect()))).collect();
+        past.noted = past.parts.iter().map(notes).collect();
         let lasting: Vec<(usize, BTreeSet<String>)> = (0..all.len()).filter(|at| past.lasting(*at).next().is_some()).map(|at| (at, telling(&all[at].text))).collect();
         for (place, (at, words)) in lasting.iter().enumerate() {
             past.again[*at] += lasting[..place].iter().filter(|(_, before)| same(before, words)).map(|(before, _)| 1 + all[*before].again).sum::<usize>();
@@ -284,11 +397,9 @@ impl<'a> Past<'a> {
         past
     }
 
-    /// How much two messages are about the same thing, from 0 to 1.
-    fn alike(&self, one: usize, other: usize) -> f64 {
-        let sum = |words: &mut dyn Iterator<Item = &String>| words.map(|word| self.worth.get(word).map_or(0.0, |worth| worth * worth)).sum::<f64>();
-        let size = sum(&mut self.words[one].iter()) * sum(&mut self.words[other].iter());
-        sum(&mut self.words[one].intersection(&self.words[other])) / size.sqrt().max(1e-9)
+    fn weigh(&self, words: &BTreeSet<String>) -> Weighed {
+        let words: Vec<(usize, f64)> = words.iter().filter_map(|word| Some((*self.place.get(word)?, self.worth.get(word)?.powi(2)))).collect();
+        Weighed { size: words.iter().map(|(_, worth)| worth).sum(), words }
     }
 
     /// The sentences of a message that may hold.
@@ -296,14 +407,30 @@ impl<'a> Past<'a> {
         self.parts[at].iter().enumerate().filter(|(_, part)| part.sure >= HOLDS).map(|(part, _)| part)
     }
 
-    /// The later message that most likely says something lasting about the same thing.
-    fn later(&self, at: usize, least: f64) -> Option<usize> {
+    /// The later message that most likely says something lasting about the same
+    /// thing as this sentence. Two notes are short and plain, so they are held
+    /// against each other: about the same thing, or with another number for it.
+    fn later(&self, at: usize, part: usize) -> Option<usize> {
         let apart = |other: usize| {
             let (one, two) = (&self.all[at].about, &self.all[other].about);
             !one.is_empty() && !two.is_empty() && one.is_disjoint(two)
         };
-        let lasting = (at + 1..self.all.len()).filter(|other| self.parts[*other].iter().any(|part| part.sure >= HOLDS) && !apart(*other));
-        lasting.map(|other| (self.alike(at, other), other)).filter(|(alike, _)| *alike >= least).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, other)| other)
+        let own = &self.parts[at][part];
+        let note = self.noted[at].iter().find(|(place, _)| *place == part).map(|(_, words)| (words, self.weigh(&own.stems())));
+        let alike = |other: usize| {
+            let Some((words, both)) = &note else {
+                return self.noted[other].iter().map(|(_, words)| words).chain([&self.weighed[other]]).map(|words| self.weighed[at].alike(words)).fold(0.0, f64::max);
+            };
+            let noted = self.noted[other].iter().map(|(place, told)| {
+                let alike = words.alike(told);
+                if alike >= CLEAR || alike >= SAME && differs(&own.plain(), &self.parts[other][*place].plain()) { alike } else { 0.0 }
+            });
+            // A request about the same thing takes nothing back. Only what is surely a rule does.
+            let surely = || self.parts[other].iter().any(|part| part.sure >= SURE);
+            noted.reduce(f64::max).unwrap_or_else(|| if surely() { both.alike(&self.weighed[other]) } else { 0.0 })
+        };
+        let lasting = (at + 1..self.all.len()).filter(|other| self.lasting(*other).next().is_some() && !apart(*other));
+        lasting.map(|other| (alike(other), other)).filter(|(alike, _)| *alike >= SAME).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, other)| other)
     }
 
     /// These sentences of each message, as far as the room allows: the first of them first.
@@ -313,7 +440,8 @@ impl<'a> Past<'a> {
         for (at, part) in order {
             let known = chosen.iter().position(|(other, _)| *other == at);
             // The date in front of a new line, and a mark where something is left out.
-            let size = self.parts[at][part].text.chars().count() + 3 + if known.is_some() { 0 } else { 15 };
+            let text = &self.parts[at][part];
+            let size = text.text.chars().count() + text.noted.iter().map(|note| note.chars().count() + 21).sum::<usize>() + 3 + if known.is_some() { 0 } else { 15 };
             if size <= left {
                 left -= size;
                 match known {
@@ -342,8 +470,8 @@ fn pick(all: &[Saying], room: usize) -> ([Vec<Saying>; 2], Vec<[Saying; 2]>) {
         found.extend(parts.iter().enumerate().filter(|(_, part)| part.sure >= HOLDS).map(|(part, text)| (text.sure, at, part)));
     }
     // One that was surely a rule and is replaced in quite other words may hold beside it.
-    let doubtful: Vec<(usize, usize)> = found.iter().filter(|(sure, at, _)| *sure >= SURE && past.later(*at, SAME).is_some_and(|later| past.alike(*at, later) < CLEAR && !changes(&all[later].text))).map(|(_, at, part)| (*at, *part)).collect();
-    found.retain(|(_, at, _)| past.later(*at, SAME).is_none());
+    let doubtful: Vec<(usize, usize)> = found.iter().filter(|(sure, at, part)| *sure >= SURE && past.parts[*at][*part].noted.is_empty() && past.later(*at, *part).is_some_and(|later| past.weighed[*at].alike(&past.weighed[later]) < CLEAR && !changes(&all[later].whole()))).map(|(_, at, part)| (*at, *part)).collect();
+    found.retain(|(_, at, part)| past.later(*at, *part).is_none());
     // Where room is short, a later word is more likely to be the one that counts.
     // So is one that had to be said again.
     let worth = |one: &(f64, usize, usize)| one.0 + RECENT * one.1 as f64 / all.len() as f64 + RECENT * past.again[one.1].min(3) as f64;
@@ -389,9 +517,9 @@ fn listed(all: &[Saying], least: f64, most: usize) -> Vec<Saying> {
     let past = Past::new(all);
     let mut known = BTreeSet::new();
     let mut out = Vec::new();
-    for (at, parts) in past.parts.iter().enumerate().filter(|(at, _)| past.later(*at, SAME).is_none()) {
-        let rules = parts.iter().filter(|part| part.sure >= least && (SHORTEST..=most).contains(&part.text.chars().count()));
-        out.extend(rules.filter(|part| known.insert(part.text.to_lowercase())).map(|part| Saying { text: part.text.to_owned(), again: past.again[at], ..all[at].clone() }));
+    for (at, parts) in past.parts.iter().enumerate() {
+        let rules = parts.iter().enumerate().filter(|(place, part)| part.sure >= least && length(part.text) >= SHORTEST && part.text.chars().count() <= most && past.later(at, *place).is_none());
+        out.extend(rules.filter(|(_, part)| known.insert(part.text.to_lowercase())).map(|(_, part)| Saying { text: part.text.to_owned(), noted: owned(&part.noted), again: past.again[at], ..all[at].clone() }));
     }
     out
 }
@@ -403,7 +531,7 @@ fn listed(all: &[Saying], least: f64, most: usize) -> Vec<Saying> {
 fn matching(all: &[Saying], asked: &str, projects: Option<&Projects>, heard: impl Fn(&str) -> bool) -> Vec<Saying> {
     let past = Past::new(all);
     let subject = subject(asked);
-    let words: Vec<Vec<BTreeSet<String>>> = past.parts.iter().map(|parts| parts.iter().map(|part| stems(part.text)).collect()).collect();
+    let words: Vec<Vec<BTreeSet<String>>> = past.parts.iter().map(|parts| parts.iter().map(Part::stems).collect()).collect();
     let Some(request) = Request::new(&subject, past.words.iter().map(|words| words.iter().collect()).collect()) else { return Vec::new() };
     let wanted = projects.map(|projects| projects.named(asked)).unwrap_or_default();
     let elsewhere = |at: usize| {
@@ -429,7 +557,7 @@ fn matching(all: &[Saying], asked: &str, projects: Option<&Projects>, heard: imp
     let mut order: Vec<(usize, usize)> = Vec::new();
     for (_, at, part) in found.into_iter().filter(|(value, ..)| *value >= least) {
         // What replaced it comes with it, and before it.
-        if let Some(later) = past.later(at, SAME).filter(|later| !elsewhere(*later)) {
+        if let Some(later) = past.later(at, part).filter(|later| !elsewhere(*later)) {
             order.extend(past.lasting(later).map(|part| (later, part)));
         }
         order.push((at, part));
@@ -444,16 +572,8 @@ fn matching(all: &[Saying], asked: &str, projects: Option<&Projects>, heard: imp
 /// What a request is about: it without the words that only say what to do with
 /// it, which half of all requests share. As it is, when little else is left.
 fn subject(asked: &str) -> String {
-    static TASK: LazyLock<Regex> = LazyLock::new(|| {
-        let words = [
-            "improve|update|fix|check|change|look|continue|finish|handle|start|show|create|implement|adjust|correct|clean|please",
-            "gelistir|iyilestir|duzelt|guncelle|hallet|degistir|kontrol|devam|bitir|incele|goster|olustur|hazirla|duzenle|calistir",
-            "verbesser|aktualisier|korrigier|behebe|pruf|ander|zeig|erstell|anpass|mejora|actualiza|arregla|revisa|cambia|muestra|crea|corrige|ameliore|verifie|montre|modifie",
-        ];
-        Regex::new(&format!("^(?:{})", words.join("|"))).expect("a valid pattern")
-    });
-    let plain = |word: &str| word.chars().flat_map(char::to_lowercase).filter_map(plain).collect::<String>();
-    let rest = asked.split_whitespace().filter(|word| !TASK.is_match(&plain(word))).collect::<Vec<_>>().join(" ");
+    static TASK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?i:improve|update|fix|check|change|look|continue|finish|handle|start|show|create|implement|adjust|correct|clean|please)").expect("a valid pattern"));
+    let rest = asked.split_whitespace().filter(|word| !TASK.is_match(word)).collect::<Vec<_>>().join(" ");
     if stems(&rest).len() < 3 { asked.to_owned() } else { rest }
 }
 
@@ -462,16 +582,16 @@ fn subject(asked: &str) -> String {
 /// the other.
 fn unclear(past: &Past, told: &[(usize, usize)]) -> Vec<[Saying; 2]> {
     const MOST: usize = 3;
-    let words: Vec<BTreeSet<String>> = told.iter().map(|(at, part)| telling(past.parts[*at][*part].text)).collect();
+    let words: Vec<BTreeSet<String>> = told.iter().map(|(at, part)| telling(&past.parts[*at][*part].plain())).collect();
     let worth = |words: &mut dyn Iterator<Item = &String>| words.map(|word| past.worth.get(word).copied().unwrap_or(0.0)).sum::<f64>();
     let mut out: Vec<(f64, [Saying; 2])> = Vec::new();
     for (place, (at, part)) in told.iter().enumerate() {
         for (other, (later, second)) in told.iter().enumerate().skip(place + 1).filter(|(_, (later, second))| later != at && past.parts[*later][*second].sure >= SURE && past.parts[*at][*part].sure >= SURE) {
             let both = words[place].intersection(&words[other]).count();
             let alike = worth(&mut words[place].intersection(&words[other])) / worth(&mut words[place].union(&words[other])).max(1e-9);
-            let (one, two) = (past.parts[*at][*part].text, past.parts[*later][*second].text);
-            if both > 1 && alike >= 0.25 && contrary(one, two) {
-                let say = |at: usize, text: &str| Saying { text: text.to_owned(), ..past.all[at].clone() };
+            let (one, two) = (&past.parts[*at][*part], &past.parts[*later][*second]);
+            if both > 1 && alike >= 0.25 && contrary(&one.plain(), &two.plain()) {
+                let say = |at: usize, part: &Part| Saying { text: part.text.to_owned(), noted: owned(&part.noted), ..past.all[at].clone() };
                 out.push((alike, [say(*at, one), say(*later, two)]));
             }
         }
@@ -482,23 +602,27 @@ fn unclear(past: &Past, told: &[(usize, usize)]) -> Vec<[Saying; 2]> {
 
 /// Whether a text says itself that something is different now.
 fn changes(text: &str) -> bool {
-    static NOW: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:from now on|no longer|any ?more|instead|now|changed?|new rule|bundan (?:sonra|b[oö]yle)|art[ıi]k|yerine|de[gğ]i[sş]ti|ab (?:jetzt|sofort)|nicht mehr|jetzt|statt|a partir de ahora|ya no|ahora|en vez|d[eé]sormais|maintenant|au lieu)\b").expect("a valid pattern")
-    });
+    static NOW: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:from now on|no longer|any ?more|instead|now|changed?|new rule)\b").expect("a valid pattern"));
     NOW.is_match(text)
 }
 
 /// Whether two sentences about one thing cannot both hold: another number of
 /// the same unit, or one says no.
 fn contrary(one: &str, other: &str) -> bool {
+    static NO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:no|not|never|don'?t|doesn'?t|without|stop)\b").expect("a valid pattern"));
+    differs(one, other) || english(one) && english(other) && NO.is_match(one) != NO.is_match(other)
+}
+
+/// Whether they give another number of the same unit.
+fn differs(one: &str, other: &str) -> bool {
     static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+(?:[.,]\d+)?)\s*(%|\p{L}+)").expect("a valid pattern"));
-    static NO: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:no|not|never|don'?t|doesn'?t|without|stop|nicht|kein\w*|nie|ohne|nunca|sin|jamais|pas|asla|hi[cç]bir|yok|yasak|de[gğ]il|istemiyor\w*|\w{2,}m[ae]|\w{2,}m[ae]y[ıi]n|\w{2,}m[ae]s[ıi]n\w*|\w{2,}m[ıiuü]yoruz)\b").expect("a valid pattern")
-    });
-    let numbers = |text: &str| NUMBER.captures_iter(text).map(|found| (found[2].to_lowercase().chars().take(4).collect::<String>(), found[1].replace(',', "."))).collect::<BTreeMap<_, _>>();
+    let numbers = |text: &str| NUMBER.captures_iter(&digits(text)).map(|found| (found[2].to_lowercase().chars().take(4).collect::<String>(), found[1].replace(',', "."))).collect::<BTreeMap<_, _>>();
     let (a, b) = (numbers(one), numbers(other));
-    let differs = a.iter().any(|(unit, number)| b.get(unit).is_some_and(|other| other != number)) && a.iter().all(|(unit, number)| b.get(unit) != Some(number));
-    differs || NO.is_match(one) != NO.is_match(other)
+    a.iter().any(|(unit, number)| b.get(unit).is_some_and(|other| other != number)) && a.iter().all(|(unit, number)| b.get(unit) != Some(number))
+}
+
+fn owned(notes: &[&str]) -> Vec<String> {
+    notes.iter().map(|note| (*note).to_owned()).collect()
 }
 
 /// A message with a mark where something is left out.
@@ -511,17 +635,28 @@ fn excerpt(saying: &Saying, parts: &[Part], kept: &BTreeSet<usize>) -> Saying {
         text.push(' ');
         next = part + 1;
     }
-    Saying { text: text.trim_end().to_owned(), ..saying.clone() }
+    let noted = kept.iter().flat_map(|part| owned(&parts[*part].noted)).collect();
+    Saying { text: text.trim_end().to_owned(), noted, ..saying.clone() }
 }
+
+/// For a request whose words find nothing because they are of another language.
+const SEEK: &str = "Not every rule of the user fits in here. If this work could touch one, `unsaid said <words in English>` finds it.";
 
 /// What goes with a request: what the user said about it in sessions before
 /// this one. `log` holds what this session has already heard.
 pub fn recall(repo: &Path, asked: &str, log: &str) -> Option<String> {
     const HEAD: &str = "What the user said in earlier sessions of this project that may matter here, the best match first, word for word. The requests in it are done. What it says about how things are here, or how the user wants them, still holds: follow it without being asked, and say where you did. Where two lines differ, the one with the later date holds.";
+    /// Shorter than this a request is an errand, such as a commit.
+    const ERRAND: usize = 40;
     let all = read(repo);
     let asked = one_line(&typed(asked));
     let lines = matching(&all, &asked, Projects::inside(repo).as_ref(), |text| asked.contains(text) || heard(log, text)).iter().map(line).collect::<Vec<_>>().join("\n");
-    (!lines.is_empty()).then(|| format!("{HEAD}\n{lines}"))
+    if !lines.is_empty() {
+        return Some(format!("{HEAD}\n{lines}"));
+    }
+    // The words of a request in another language find no note, but the agent can translate them. Once is enough.
+    let unheard = || firm(&all).iter().any(|rule| (!rule.noted.is_empty() || english(&rule.text)) && !heard(log, &rule.text));
+    (length(&asked) >= ERRAND && !english(&asked) && !heard(log, SEEK) && unheard()).then(|| SEEK.to_owned())
 }
 
 /// Why agents hear a message or do not, in one line for each sentence of it.
@@ -531,23 +666,26 @@ pub fn why(repo: &Path, wanted: &str) -> Vec<(Saying, Vec<String>)> {
     let wanted = wanted.to_lowercase();
     let quote = |words: Vec<String>| words.iter().map(|word| format!("\"{word}\"")).collect::<Vec<_>>().join(", ");
     let explain = |(at, saying): (usize, &Saying)| {
-        let later = past.later(at, SAME);
-        let of = |part: &Part| {
+        let of = |(place, part): (usize, &Part)| {
+            let later = past.later(at, place);
             let what = if past.parts[at].len() > 1 { format!("\"{}\": ", cut(part.text, 60)) } else { String::new() };
             let percent = (part.sure * 100.0).round();
             let state = match later {
                 _ if part.over => "no longer told: it was said for a while, and that is over".to_owned(),
                 Some(later) if part.sure >= HOLDS => format!("no longer told: \"{}\" of {} is about the same thing", cut(&all[later].text, 60), all[later].at.get(..10).unwrap_or("a later day")),
-                _ if part.sure >= SURE => format!("told at every start: {} sound like a rule ({percent}%)", quote(because(part.text))),
-                _ if part.sure >= HOLDS => format!("told at a start that has room: {} may be a rule ({percent}%)", quote(because(part.text))),
+                _ if !part.noted.is_empty() => format!("told at every start: the agent noted {}", quote(owned(&part.noted))),
+                _ if part.sure >= HOLDS => {
+                    let (when, how) = if part.sure >= SURE { ("every start", "sound like") } else { ("a start that has room", "may be") };
+                    format!("told at {when}: {} {how} a rule ({percent}%)", quote(because(part.text)))
+                }
                 _ => format!("told only with a request about it: it sounds like an errand ({percent}% a rule)"),
             };
             format!("{what}{state}")
         };
-        let mut lines: Vec<String> = past.parts[at].iter().map(of).collect();
+        let mut lines: Vec<String> = past.parts[at].iter().enumerate().map(of).collect();
         // The words by which a request finds it, as they stand in the message.
         let mut words: Vec<(f64, String)> = Vec::new();
-        for word in saying.text.split(|sign: char| !sign.is_alphanumeric()).filter(|word| word.chars().count() > 2) {
+        for word in saying.whole().split(|sign: char| !sign.is_alphanumeric()).filter(|word| length(word) > 2) {
             let value = stems(word).iter().filter(|stem| !EMPTY.contains(&stem.as_str())).filter_map(|stem| past.worth.get(stem)).copied().fold(0.0, f64::max);
             if value > 0.0 && !words.iter().any(|(_, known)| known.eq_ignore_ascii_case(word)) {
                 words.push((value, word.to_owned()));
@@ -560,13 +698,13 @@ pub fn why(repo: &Path, wanted: &str) -> Vec<(Saying, Vec<String>)> {
         }
         (Saying { again: past.again[at], ..saying.clone() }, lines)
     };
-    all.iter().enumerate().filter(|(_, saying)| saying.text.to_lowercase().contains(&wanted)).map(explain).collect()
+    all.iter().enumerate().filter(|(_, saying)| saying.has(&wanted)).map(explain).collect()
 }
 
 pub fn line(saying: &Saying) -> String {
     let again = if saying.again > 0 { format!(", said {} times", saying.again + 1) } else { String::new() };
     let about = if saying.about.len() == 1 { saying.about.iter().map(|name| format!(", about {name}")).collect() } else { String::new() };
-    format!("- {}{again}{about}: {}", saying.at.get(..10).unwrap_or("earlier"), cut(&saying.text, LONGEST))
+    format!("- {}{again}{about}: {}{}", saying.at.get(..10).unwrap_or("earlier"), cut(&saying.text, LONGEST), saying.beside())
 }
 
 /// What an agent is told as its session starts, in at most `used` less than all the room there is.
@@ -581,7 +719,7 @@ pub fn tell(repo: &Path, used: usize) -> Option<String> {
         return None;
     }
     let block = |head: &str, lines: Vec<String>| (!lines.is_empty()).then(|| format!("{head}\n{}", lines.join("\n")));
-    let others = block(OTHERS, others.iter().map(|(saying, projects)| format!("- in {projects} projects: {}", saying.text)).collect());
+    let others = block(OTHERS, others.iter().map(|(saying, projects)| format!("- in {projects} projects: {}{}", saying.text, saying.beside())).collect());
     let left = ROOM.saturating_sub(used + others.as_ref().map_or(0, |text| text.chars().count()));
     let ([sure, may], open) = pick(&all, left.saturating_sub(HEAD.len() + MAY.len() + 100));
     let more = all.len().saturating_sub(sure.len() + may.len());
@@ -607,7 +745,7 @@ mod tests {
     #[test]
     fn a_message_is_passed_on_without_what_was_pasted_into_it() {
         assert_eq!(tidy("Fix this\n```\nerror 14\n```\nand  keep it small").as_deref(), Some("Fix this and keep it small"));
-        for text in ["ok", "devam et", "/compact", "[Image #4]", "{\"a\": \"some json here\"}"] {
+        for text in ["ok", "go on then", "/compact", "[Image #4]", "{\"a\": \"some json here\"}"] {
             assert_eq!(tidy(text), None, "{text}");
         }
     }
@@ -642,14 +780,14 @@ mod tests {
         let all = [
             say(1, "add a price column to the services table. money is always whole cents"),
             say(2, "move the logo 4px to the left"),
-            say(3, "commit et ama mesajlar hep ingilizce olsun"),
+            say(3, "commit it, but the messages are always in lowercase"),
             say(4, "why is the build red?"),
             say(5, "rename Card.tsx to Tile.tsx"),
-            say(6, "wir schreiben Preise immer mit Komma, nie mit Punkt"),
+            say(6, "prices are written with a comma, never with a dot"),
         ];
         let ([sure, may], _) = pick(&all, 2_000);
         let told = [texts(&sure), texts(&may)].concat().join("\n");
-        for rule in ["money is always whole cents", "mesajlar hep ingilizce olsun", "immer mit Komma"] {
+        for rule in ["money is always whole cents", "always in lowercase", "with a comma"] {
             assert!(told.contains(rule), "{rule} is missing in {told}");
         }
         for errand in ["the logo", "why is the build red", "Tile.tsx"] {
@@ -679,13 +817,23 @@ mod tests {
     }
 
     #[test]
+    fn a_note_stays_until_another_rule_takes_its_place() {
+        let noted = |day: usize, text: &str, note: &str| Saying { noted: vec![note.into()], ..say(day, text) };
+        let told = |all: &[Saying]| pick(all, 2_000).0.concat().into_iter().map(|saying| saying.at[8..10].to_owned()).collect::<Vec<_>>();
+        let rule = || noted(1, "漢字列 14 字漢列", "Passwords have at least 14 characters.");
+        assert_eq!(told(&[rule(), say(2, "write the password check for at least the new passwords")])[0], "01", "that was only a request");
+        assert_eq!(told(&[rule(), noted(2, "漢字列 16 字漢列", "Passwords have at least 16 characters.")]), ["02"]);
+        assert_eq!(told(&[rule(), noted(2, "カキク漢字列字漢", "Passwords are never logged.")]), ["01", "02"], "both hold");
+    }
+
+    #[test]
     fn a_request_finds_what_was_said_about_it_long_ago() {
-        let mut all = vec![say(1, "Rename the button. The reset links die after 45 minutes."), say(2, "telefonları başında 00 ile tutuyoruz")];
+        let mut all = vec![say(1, "Rename the button. The reset links die after 45 minutes."), say(2, "we keep a phone with 00 in front")];
         all.extend((0..400).map(|n| say(3, &format!("We changed row {n} of the product list, it is not blue"))));
         let found = |asked: &str, heard: &str| matching(&all, asked, None, |text| heard.contains(text)).into_iter().map(|saying| saying.at[8..10].to_owned()).collect::<Vec<_>>();
         assert_eq!(found("Write src/tokens.ts with an export resetLinkExpired(at)", ""), ["01"]);
         assert_eq!(found("Add a function storedPhone(input)", ""), ["02"]);
-        assert_eq!(found("Add a function storedPhone(input)", "telefonları başında 00 ile tutuyoruz"), [""; 0], "it has heard that");
+        assert_eq!(found("Add a function storedPhone(input)", "we keep a phone with 00 in front"), [""; 0], "it has heard that");
         assert_eq!(found("Change a row of the product list", ""), [""; 0], "what everything is about tells nothing");
         assert_eq!(found("reset it", ""), [""; 0]);
     }
@@ -693,7 +841,7 @@ mod tests {
     #[test]
     fn a_pasted_sentence_is_no_rule_and_a_long_line_is_cut() {
         let paste = format!("we always {}", "log every line of it ".repeat(40));
-        assert_eq!(parts(&paste)[0].sure, 0.0);
+        assert_eq!(parts(&say(1, &paste))[0].sure, 0.0);
         assert!(line(&say(1, &paste)).chars().count() < LONGEST + 20);
     }
 

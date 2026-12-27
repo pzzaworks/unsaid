@@ -1,5 +1,6 @@
 //! Holds what a session wrote to the rules that the user gave in earlier ones,
-//! where that can be told for sure: another number, a package that was turned
+//! where that can be told for sure, in their words or in the English line that an
+//! agent noted of them: another number, a package that was turned
 //! down, a file that was to be left alone.
 
 use std::collections::BTreeSet;
@@ -15,6 +16,7 @@ use crate::amount;
 use crate::review::{Choice, Kind, Prose};
 use crate::lasting::sure;
 use crate::said::{SURE, Saying};
+use crate::script::digits;
 
 /// Words of a name that say what kind of number it is, not what it is about.
 const PLAIN: &[&str] = &["max", "min", "limit", "count", "size", "defau", "ttl", "timeo", "time", "durat", "total", "numbe", "lengt", "expir", "value", "allow", "day", "hour", "minut", "secon", "week", "month", "year", "inter", "after", "age", "lifet", "windo"];
@@ -35,33 +37,35 @@ fn number<'a>(choice: &Choice, rules: &'a [Saying]) -> Option<(&'a Saying, bool)
     let least = if named.is_some() { 0.0 } else { SURE };
     let about = named.unwrap_or_else(|| telling(file).into_iter().filter(|word| !ANY.contains(&word.as_str())).collect());
     // "At least 14" says nothing about the most.
-    static LEAST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:at least|min\w*|no less than|en az|mindestens|wenigstens|al menos|m[ií]nimo|au moins|almeno|ten minste|co najmniej)\b|k[ıi]sa olmas[ıi]n").expect("a valid pattern"));
-    static MOST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:at most|max\w*|no more than|not more than|up to|en fazla|en [cç]ok|h[oö]chstens|como mucho|m[aá]ximo|au plus|al massimo|hooguit|najwy[zż]ej)\b").expect("a valid pattern"));
+    static LEAST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:at least|min\w*|(?:no|not|never|nothing) (?:less|fewer|shorter|lower|below|under)|or (?:more|longer))\b").expect("a valid pattern"));
+    static MOST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:at most|max\w*|(?:no|not|never) (?:more|longer|higher) than|never (?:over|above)|up to)\b").expect("a valid pattern"));
     let word = |words: &[&str]| choice.question.split(' ').any(|word| words.contains(&word));
     let other_end = |text: &str| word(&["max", "maximum", "most"]) && LEAST.is_match(text) && !MOST.is_match(text) || word(&["min", "minimum", "least"]) && MOST.is_match(text) && !LEAST.is_match(text);
     // "Merge the entries 311 and 1290" names two things and limits nothing.
     static ENTRY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:#|\b(?:ids?|nr|no|entr(?:y|ies)|tickets?|issues?|row|line)\b\.?:? ?#?)\d").expect("a valid pattern"));
     // The last word on it counts.
-    let rule = rules.iter().filter(|rule| !ENTRY.is_match(&rule.text)).rev().find(|rule| {
-        let words = stems(&rule.text);
-        !about.is_empty() && !other_end(&rule.text) && about.iter().all(|word| words.contains(word)) && Prose::new(&rule.text).gives_like(&pick) && sure(&rule.text, true, true) >= least
+    let whole = |rule: &Saying| digits(&rule.whole());
+    let rule = rules.iter().rev().find(|rule| {
+        let text = whole(rule);
+        let words = stems(&text);
+        !ENTRY.is_match(&text) && !about.is_empty() && !other_end(&text) && about.iter().all(|word| words.contains(word)) && Prose::new(&text).gives_like(&pick) && (!rule.noted.is_empty() || sure(&rule.text, true, true) >= least)
     })?;
-    Some((rule, Prose::new(&rule.text).answers(&pick)))
+    Some((rule, Prose::new(&whole(rule)).answers(&pick)))
 }
 
-/// The rule that turns a package down: "no moment here", "date-fns statt moment".
+/// The rule that turns a package down: "no moment here", "date-fns instead of moment".
 fn turned_down<'a>(name: &str, rules: &'a [Saying]) -> Option<&'a Saying> {
-    const NO: &str = r"no|not|never|without|instead of|rather than|don't (?:use|want|add)|do not (?:use|want|add)|kein|keine|nicht|statt|ohne|sin|nada de|en vez de|pas de|sans|au lieu de";
-    const AFTER: &str = r"yok|yerine|olmas[ıi]n|kullanma|kullanm[ıi]yoruz|istemiyoru[mz]|nicht|is out|is banned|weg";
+    const NO: &str = r"no|not|never|without|instead of|rather than|don't (?:use|want|add)|do not (?:use|want|add)";
+    const AFTER: &str = r"is out|is banned";
     let name = regex::escape(&name.to_lowercase());
     let turned = Regex::new(&format!(r"(?:^|[^\w-])(?:(?:{NO}) (?:\w+ )?`?{name}`?|`?{name}`? (?:\w+ )?(?:{AFTER}))(?:$|[^\w/-])")).ok()?;
-    rules.iter().rev().find(|rule| turned.is_match(&rule.text.to_lowercase()))
+    rules.iter().rev().find(|rule| turned.is_match(&rule.whole().to_lowercase()))
 }
 
 /// The files and folders that a rule says to leave alone.
 fn alone(rule: &str) -> impl Iterator<Item = &str> {
     static ALONE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:lea?ve?\b.*\balone|(?:don'?t|do not|never|nobody|no one) (?:touch|edit|change)\w*|hands off|off limits|read.?only|dokunma|elleme|de[gğ]i[sş]tirme(?:yin)?\b|nicht anfassen|finger weg|l[aä]sst? .*in ruhe|no (?:lo |la |los |las )?toques|ne (?:pas )?touche[rz]?\b)").expect("a valid pattern")
+        Regex::new(r"(?i)\b(?:lea?ve?\b.*\balone|(?:don'?t|do not|never|nobody|no one|must not) (?:touch|edit|change|modify)\w*|must not be (?:touched|edited|changed|modified)|hands off|off limits|read.?only)").expect("a valid pattern")
     });
     static PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\w@.\[\]-]*(?:/[\w@.\[\]-]+)+/?|[\w-]+\.\w{1,5}\b").expect("a valid pattern"));
     let says = ALONE.is_match(rule);
@@ -73,7 +77,7 @@ fn left_alone<'a>(file: &str, rules: &'a [Saying]) -> Option<&'a Saying> {
     let holds = |path: &str| {
         file == path || file.strip_prefix(path).is_some_and(|rest| rest.starts_with('/')) || !path.contains('/') && file.rsplit('/').next() == Some(path)
     };
-    rules.iter().rev().find(|rule| alone(&rule.text).any(holds))
+    rules.iter().rev().find(|rule| alone(&rule.whole()).any(holds))
 }
 
 /// Whether the agent spoke of the file after it changed it, and the user went on.
@@ -117,7 +121,7 @@ pub fn hold(session: &Session, repo: &Path, choices: &[(&Path, &Choice)], rules:
     let mut broken = BTreeSet::new();
     let mut tell = |what: String, rule: &Saying| {
         broken.insert(rule.text.clone());
-        let line = format!("- {what}, but on {} the user said: \"{}\"", rule.at.get(..10).unwrap_or("an earlier day"), rule.text);
+        let line = format!("- {what}, but on {} the user said: \"{}\"{}", rule.at.get(..10).unwrap_or("an earlier day"), rule.text, rule.beside());
         if !out.contains(&line) {
             out.push(line);
         }
@@ -151,7 +155,7 @@ pub fn hold(session: &Session, repo: &Path, choices: &[(&Path, &Choice)], rules:
         }
     }
     // Work that wrote something could have changed those files too.
-    kept.extend(rules.iter().filter(|rule| wrote && alone(&rule.text).any(|path| path.contains(['/', '.']) && repo.join(path).exists())).map(|rule| rule.text.clone()));
+    kept.extend(rules.iter().filter(|rule| wrote && alone(&rule.whole()).any(|path| path.contains(['/', '.']) && repo.join(path).exists())).map(|rule| rule.text.clone()));
     Held { against: out, said, kept, broken }
 }
 
@@ -178,12 +182,12 @@ mod tests {
 
     #[test]
     fn another_number_for_the_same_thing_goes_against_a_rule() {
-        let rules = rules(&["reset links die after 20 minutes", "bizde şifre asla 12 karakterden kısa olmasın", "sms maximal 160 zeichen, telefon ist egal", "reset links die after 45 minutes"]);
+        let rules = rules(&["reset links die after 20 minutes", "a password here is never shorter than 12 characters", "an sms has at most 160 characters, a phone does not matter", "reset links die after 45 minutes"]);
         let found = |question: &str, answer: &str| number(&value(question, answer), &rules).filter(|(_, kept)| !kept).map(|(rule, _)| rule.at[8..10].to_owned());
         assert_eq!(found("reset link ttl minutes", "30").as_deref(), Some("04"), "the later rule counts");
         assert_eq!(found("reset link ttl minutes", "45"), None);
         assert_eq!(found("reset link ttl ms", "2700000"), None, "45 minutes in another unit");
-        assert_eq!(found("password min length", "8").as_deref(), Some("02"), "in another language");
+        assert_eq!(found("password min length", "8").as_deref(), Some("02"));
         assert_eq!(found("invoice ttl minutes", "30"), None, "nobody spoke of invoices");
         assert_eq!(found("max attempts", "3"), None);
         assert_eq!(found("password max length", "128"), None, "the rule is about the least");
@@ -193,14 +197,31 @@ mod tests {
 
     #[test]
     fn a_package_that_was_turned_down_goes_against_a_rule() {
-        let rules = rules(&["we use date-fns, not moment", "axios yerine fetch kullan", "zod is fine for that"]);
+        let rules = rules(&["we use date-fns, not moment", "use fetch instead of axios", "zod is fine for that"]);
         assert!(turned_down("moment", &rules).is_some() && turned_down("axios", &rules).is_some());
         assert!(turned_down("zod", &rules).is_none() && turned_down("date-fns", &rules).is_none() && turned_down("moment-timezone", &rules).is_none());
     }
 
+    /// Words in a language that nothing here can read, and what the agent noted of them.
+    fn noted(text: &str, note: &str) -> [Saying; 1] {
+        [Saying { at: "2026-12-05T10:00:00Z".into(), text: text.into(), noted: vec![note.into()], ..Saying::default() }]
+    }
+
+    #[test]
+    fn a_rule_in_any_language_is_held_to_by_its_note() {
+        let short = noted("漢字 12", "Passwords have at least 12 characters.");
+        assert_eq!(number(&value("password min length", "8"), &short).map(|(_, kept)| kept), Some(false));
+        assert_eq!(number(&value("password min length", "12"), &short).map(|(_, kept)| kept), Some(true));
+        assert!(number(&value("password max length", "128"), &short).is_none(), "the rule is about the least");
+        let other = noted("漢字 14", "Passwords have at least 12 characters.");
+        assert!(number(&value("password min length", "8"), &other).is_none(), "the user never said 12");
+        assert!(turned_down("moment", &noted("漢字 moment", "Do not use moment, use date-fns.")).is_some());
+        assert!(left_alone("src/pay/a.ts", &noted("src/pay 漢字", "Never touch src/pay.")).is_some());
+    }
+
     #[test]
     fn a_file_that_was_to_be_left_alone_goes_against_a_rule() {
-        let rules = rules(&["leav src/lib/routing alone thats marcos", "legacy.css dosyasına dokunma", "src/pay is where the money is"]);
+        let rules = rules(&["leav src/lib/routing alone thats marcos", "dont touch legacy.css", "src/pay is where the money is"]);
         assert!(left_alone("src/lib/routing/order.ts", &rules).is_some() && left_alone("web/legacy.css", &rules).is_some());
         assert!(left_alone("src/lib/routings.ts", &rules).is_none() && left_alone("src/pay/a.ts", &rules).is_none());
     }

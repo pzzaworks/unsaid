@@ -9,12 +9,14 @@ mod folder;
 mod git;
 mod init;
 mod lasting;
+mod noted;
 mod packages;
 mod plan;
 mod report;
 mod review;
 mod run;
 mod said;
+mod script;
 mod settled;
 mod split;
 mod spoken;
@@ -147,7 +149,7 @@ enum Command {
     },
     /// Show what you said in earlier sessions of this project, as the next agent hears it.
     Said {
-        /// Only what holds these words.
+        /// Only what holds these words, or shares the rarest of them.
         words: Vec<String>,
         /// Stop telling agents the messages that hold the words.
         #[arg(long, requires = "words")]
@@ -326,15 +328,13 @@ fn start() -> anyhow::Result<ExitCode> {
                 }
                 return Ok(ExitCode::SUCCESS);
             }
-            let found = if forget { said::forget(&repo, &words)? } else { said::read(&repo) };
-            let wanted = words.to_lowercase();
-            let found: Vec<_> = found.iter().filter(|saying| saying.text.to_lowercase().contains(&wanted)).collect();
+            let found = if forget { said::forget(&repo, &words)? } else { said::find(&repo, &words) };
             if found.is_empty() {
                 eprintln!("nothing you said in {} is on this machine{}", repo.display(), if words.is_empty() { String::new() } else { format!(" with \"{words}\"") });
             } else if forget {
                 println!("agents no longer hear:");
             }
-            found.into_iter().for_each(|saying| println!("{}", said::line(saying)));
+            found.iter().for_each(|saying| println!("{}", said::line(saying)));
         }
         Command::Settle { decisions, said, repo } => {
             let repo = hook::project(&repo.canonicalize()?);
@@ -487,7 +487,9 @@ fn nudge(agent: &str, payload: &str) -> anyhow::Result<Option<String>> {
     let settled = Settled::open(&repo)?;
     let passed = |rule: &&Rule| if rule.is_spoken() { rule.question.chars().count() <= BRIEF_RULE } else { brief(&format!("- {rule}")) };
     let mut lines: Vec<String> = settled.rules().iter().filter(passed).map(|rule| format!("- {rule}")).collect();
-    let said = said::tell(&repo, lines.iter().map(|line| line.chars().count() + 1).sum());
+    // A subagent hears from another agent, so there is nothing of the user for it to note.
+    let ask = (payload["hook_event_name"] != "SubagentStart").then(|| noted::ASK.to_owned());
+    let said = said::tell(&repo, lines.iter().chain(&ask).map(|line| line.chars().count() + 2).sum());
     // A rule that is told in the words around it needs no second line.
     lines.retain(|line| line.contains(" = ") || !said.as_ref().is_some_and(|said| said.contains(&line[2..])));
     if lines.len() > MOST {
@@ -497,7 +499,7 @@ fn nudge(agent: &str, payload: &str) -> anyhow::Result<Option<String>> {
     }
     let own = (!lines.is_empty()).then(|| format!("This project keeps these decisions in `.unsaid`. Hold the code you write to them. Ask the user before you use another answer, and keep what they choose with `unsaid settle \"name = value\"`:\n{}", lines.join("\n")));
     let settled = own.into_iter().chain(below(Path::new(folder))).collect::<Vec<_>>().join("\n");
-    let text = said.into_iter().chain(Some(settled).filter(|text| !text.is_empty())).collect::<Vec<_>>().join("\n\n");
+    let text = said.into_iter().chain(Some(settled).filter(|text| !text.is_empty())).chain(ask).collect::<Vec<_>>().join("\n\n");
     if text.is_empty() {
         return Ok(None);
     }
