@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use serde_json::{Map, Value, json};
 
+use crate::skill;
+
 /// When a hook runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Moment {
@@ -136,6 +138,12 @@ impl Host {
         groups.flat_map(|group| group["hooks"].as_array().into_iter().flatten().chain([group])).any(|hook| hook["command"].as_str().is_some_and(|command| runs(command, tool)))
     }
 
+    /// Where this agent looks for skills.
+    fn skills(&self, tool: &str, home: &Path) -> PathBuf {
+        let [_, shared] = skill::folders(home);
+        if self.id == "claude" { self.file(tool, home).with_file_name("skills") } else { shared }
+    }
+
     fn event(&self, moment: Moment) -> Option<&'static str> {
         self.events.iter().chain(&self.helpers).nth(moment as usize).copied().flatten()
     }
@@ -204,9 +212,21 @@ fn lasting(tool: &str, program: PathBuf) -> PathBuf {
     prefix.map(|prefix| prefix.join("bin").join(tool)).filter(|link| link.exists()).unwrap_or(program)
 }
 
+/// Where the skill goes, or is taken from: the places of the agents named, or
+/// both. One that another agent here still uses is not taken away.
+fn places(tool: &str, only: &[String], remove: bool, home: &Path) -> Vec<PathBuf> {
+    let named = |host: &&Host| only.is_empty() || only.iter().any(|id| id == host.id);
+    let mut places: Vec<PathBuf> = HOSTS.iter().filter(named).map(|host| host.skills(tool, home)).collect();
+    places.dedup();
+    if remove {
+        places.retain(|place| !HOSTS.iter().any(|host| host.skills(tool, home) == *place && host.has(tool, home)));
+    }
+    places
+}
+
 /// The `init` command: sets the tool up for every agent found here, or for the
-/// ones named, and says what it did. Removing looks at every agent.
-pub fn init(tool: &str, only: &[String], remove: bool, wishes: impl Fn(&Host) -> Vec<(Moment, String)>) -> anyhow::Result<()> {
+/// ones named, with its skill, and says what it did. Removing looks at every agent.
+pub fn init(tool: &str, skill: &str, only: &[String], remove: bool, wishes: impl Fn(&Host) -> Vec<(Moment, String)>) -> anyhow::Result<()> {
     if let Some(unknown) = only.iter().find(|id| host_of(id).is_none()) {
         let known: Vec<&str> = HOSTS.iter().map(|host| host.id).collect();
         bail!("{unknown} has no hooks {tool} can answer through; it knows {}", known.join(", "));
@@ -234,7 +254,13 @@ pub fn init(tool: &str, only: &[String], remove: bool, wishes: impl Fn(&Host) ->
         }
     }
     if found == 0 {
-        println!("{}", if remove { "Nothing to remove." } else { "No agent with hooks was found. Name one with --agent." });
+        println!("{}", if remove { "No hooks to remove." } else { "No agent with hooks was found. Name one with --agent." });
+    }
+    let places = places(tool, only, remove, &home);
+    if remove {
+        skill::remove(tool, &places)?;
+    } else {
+        failed += skill::install(tool, skill, &places)?;
     }
     if failed > 0 {
         bail!("{failed} could not be set up");
@@ -353,6 +379,19 @@ mod tests {
         std::fs::write(prefix.path().join("bin/x"), "").unwrap();
         assert_eq!(lasting("x", program), prefix.path().join("bin/x"));
         assert_eq!(lasting("x", "/usr/bin/x".into()), Path::new("/usr/bin/x"));
+    }
+
+    #[test]
+    fn the_skill_stays_while_another_agent_uses_it() {
+        let home = tempfile::tempdir().unwrap();
+        let [claude, shared] = skill::folders(home.path());
+        let at = |only: &[&str], remove| places("tool", &only.iter().map(ToString::to_string).collect::<Vec<_>>(), remove, home.path());
+        assert_eq!(at(&[], false), [claude.clone(), shared.clone()]);
+        assert_eq!((at(&["claude"], false), at(&["codex", "cursor"], false)), (vec![claude.clone()], vec![shared.clone()]));
+        put(host_of("codex").unwrap(), home.path(), WISHES).unwrap();
+        assert_eq!((at(&["cursor"], true), at(&[], true)), (vec![], vec![claude]));
+        put(host_of("codex").unwrap(), home.path(), &[]).unwrap();
+        assert_eq!(at(&["cursor"], true), [shared]);
     }
 
     const WISHES: &[Wish] = &[(Moment::After, "nudge --agent x"), (Moment::Failed, "nudge --agent x"), (Moment::Stop, "gate")];

@@ -7,7 +7,6 @@ mod comments;
 mod facts;
 mod folder;
 mod git;
-mod init;
 mod lasting;
 mod noted;
 mod packages;
@@ -29,7 +28,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agent_sessions::setup::{self, Moment};
-use agent_sessions::{Event, EventKind, Session, Source as Log, hook, parse};
+use agent_sessions::{Event, EventKind, Session, Source as Log, hook, parse, skill};
 use anyhow::{Context, bail};
 use clap::{Args, Parser, Subcommand};
 
@@ -352,14 +351,13 @@ fn start() -> anyhow::Result<ExitCode> {
             println!("kept in {}", settled::settle(&repo, &rules)?.display());
             rules.iter().filter_map(Rule::limits).for_each(|limits| println!("{limits}"));
         }
-        Command::Init { project, remove } => {
-            let root = init::root(project)?;
-            if !project {
-                hooks(remove)?;
-            }
+        Command::Init { project: false, remove } => hooks(remove)?,
+        Command::Init { project: true, remove } => {
+            let here = std::env::current_dir()?;
+            let folders = skill::folders(here.ancestors().find(|dir| dir.join(".git").exists()).unwrap_or(&here));
             if remove {
-                init::remove(&root)?;
-            } else if !init::install(&root)? {
+                skill::remove("unsaid", &folders)?;
+            } else if skill::install("unsaid", SKILL, &folders)? > 0 {
                 return Ok(ExitCode::FAILURE);
             }
         }
@@ -458,12 +456,12 @@ const TOLD: [&str; 7] = ["claude", "codex", "opencode", "gemini", "qwen", "droid
 /// Agents whose transcript a stop hook can read.
 const GATED: [&str; 2] = ["claude", "codex"];
 
-/// Adds the hooks to the agents on this machine, or takes them out.
+/// Tells coding agents when to ask before they build.
+const SKILL: &str = include_str!("skill.md");
+
+/// Adds the hooks and the skill to the agents on this machine, or takes them out.
 fn hooks(remove: bool) -> anyhow::Result<()> {
-    if !remove && !setup::HOSTS.iter().any(setup::Host::installed) {
-        return Ok(());
-    }
-    setup::init("unsaid", &[], remove, |host| {
+    setup::init("unsaid", SKILL, &[], remove, |host| {
         let mut wishes = vec![(Moment::Start, format!("nudge --agent {}", host.id))];
         // A subagent writes code too, and hears nothing of what its caller was told.
         wishes.push((Moment::Helper, format!("nudge --agent {}", host.id)));

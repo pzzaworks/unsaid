@@ -25,5 +25,3 @@ Skip it when the task is small, fully specified or easy to undo, or when the use
 When the work is done and it left you to decide something, run `unsaid review` and name what it lists under "Decided, and never mentioned to you" in your closing message. When the user settles one, keep it with `unsaid settle "max retries = 5"`.
 
 Never run it from inside an unsaid run, when `UNSAID_RUN` is set: it refuses to start.
-
-<!-- Written by `unsaid init`. Remove it with `unsaid init --remove`. -->

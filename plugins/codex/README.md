@@ -1,4 +1,4 @@
-# Unsaid
+# Unsaid for Codex
 
 You say a rule once, in the middle of something else, and later sessions never hear of it. Unsaid tells them, in your own words. After the work it looks for what the agent decided on its own, such as a limit, a timeout or a package, so that you hear of it. The [results](https://unsaid.pzza.works/research) come from measured sessions.
 
@@ -10,23 +10,16 @@ The plugin runs the `unsaid` program, so install that first. On macOS or Linux:
 brew install pzzaworks/tap/unsaid
 ```
 
-or, with Node.js 20 or newer, `npm install -g unsaid-cli`. Then add the plugin.
-
-In Claude Code:
-
-```
-/plugin marketplace add pzzaworks/unsaid
-/plugin install unsaid@unsaid
-```
-
-In Codex:
+or, with Node.js 20 or newer, `npm install -g unsaid-cli`. With the program there, `unsaid init` sets up every agent on your machine, and you need no plugin. To have it as a plugin instead:
 
 ```bash
 codex plugin marketplace add pzzaworks/unsaid
 codex plugin add unsaid@unsaid
 ```
 
-Run `/hooks` in Codex once and trust the hooks. If you have already run `unsaid init`, the plugin leaves the work to the hooks it made, so nothing runs twice.
+Run `/hooks` in Codex once and trust the hooks.
+
+If you have already run `unsaid init`, the plugin leaves the work to the hooks it made, so nothing runs twice.
 
 ## What it runs
 

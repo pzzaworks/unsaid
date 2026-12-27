@@ -158,7 +158,7 @@ unsaid ask "Add retries to the client" --agents claude,codex -n 3 --brief
 
 ## As a plugin
 
-Instead of `unsaid init`, you can add Unsaid as a plugin. For Claude Code and Codex, [install](#installation) the program first, since the plugin runs it.
+With Unsaid from Homebrew, npm or Cargo you need no marketplace: `unsaid init` gives every agent on your machine the hooks and the skill. If you would rather have it as a plugin, [install](#installation) the program for Claude Code and Codex first, since the plugin runs it.
 
 ```bash
 # Claude Code
@@ -173,7 +173,7 @@ codex plugin add unsaid@unsaid
 opencode plugin add unsaid-cli
 ```
 
-The plugin has the same hooks as `init`, and a skill that tells the agent when to ask `unsaid`. Where both are set up, only the hooks of `init` answer, so nothing is told twice. [`plugin`](plugin) holds all of it.
+A plugin has the same hooks and the same skill as `init`. Where both are set up, only the hooks of `init` answer, so nothing is told twice. [`plugins`](plugins) has a folder for each agent.
 
 ## Commands
 

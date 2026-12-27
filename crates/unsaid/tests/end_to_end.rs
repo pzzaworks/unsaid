@@ -159,7 +159,7 @@ fn init_writes_to_home_or_to_the_project() {
         String::from_utf8(output.stdout).unwrap()
     };
     let skills = |root: &Path| [".claude", ".agents"].iter().filter(|dir| root.join(dir).join("skills/unsaid/SKILL.md").exists()).count();
-    assert_eq!(run(&["init"]).matches("wrote").count(), 2);
+    assert_eq!(run(&["init"]).lines().filter(|line| line.starts_with("skill ")).count(), 2);
     assert_eq!((skills(home.path()), skills(repo.path())), (2, 0));
     assert!(hooked() && !home.path().join(".codex").exists());
     run(&["init", "--project"]);
