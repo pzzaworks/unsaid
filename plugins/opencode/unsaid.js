@@ -34,7 +34,9 @@ const plugin = ({ id, args, env, find }) => ({
     const answers = new Map();
     await ctx.session.hook("context", async (event) => {
       const id = event.sessionID ?? "";
-      if (!started.has(id)) started.set(id, ask("SessionStart", { session_id: id, cwd }));
+      // OpenCode tells us of a session only with its first request, which may be in its log by then.
+      const asked = () => event.messages.filter((message) => message.role === "user" && Array.isArray(message.content)).map(textOf);
+      if (!started.has(id)) started.set(id, ask("SessionStart", { session_id: id, cwd, heard: JSON.stringify(asked()) }));
       const text = await started.get(id);
       if (text && !event.system.some((part) => part.text === text)) event.system.push({ type: "text", text });
       if (!args.UserPromptSubmit) return;

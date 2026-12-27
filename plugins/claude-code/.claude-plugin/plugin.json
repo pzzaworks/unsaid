@@ -1,6 +1,6 @@
 {
   "name": "unsaid",
-  "version": "0.5.6",
+  "version": "0.5.7",
   "description": "Tells every coding agent session what you said in earlier ones, and tells you what your agent decided without asking.",
   "author": {
     "name": "Pzzaworks",

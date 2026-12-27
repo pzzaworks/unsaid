@@ -190,6 +190,27 @@ fn a_session_starts_with_what_the_project_settled() {
 }
 
 #[test]
+fn a_session_is_not_told_what_was_just_said_in_it() {
+    let (repo, home) = setup();
+    let root = repo.path().canonicalize().unwrap();
+    let log = home.path().join(".claude/projects").join(root.to_string_lossy().replace(|c: char| !c.is_ascii_alphanumeric(), "-"));
+    std::fs::create_dir_all(&log).unwrap();
+    for (id, text) in [("one", "Always write amounts in cents."), ("two", "Never use a default export\nin this project.")] {
+        let line = serde_json::json!({ "type": "user", "sessionId": id, "cwd": root, "timestamp": "2026-01-01T00:00:00Z", "message": { "role": "user", "content": text } });
+        std::fs::write(log.join(format!("{id}.jsonl")), line.to_string()).unwrap();
+    }
+    let start = |heard: &[&str]| {
+        let payload = serde_json::json!({ "hook_event_name": "SessionStart", "cwd": root, "heard": serde_json::to_string(heard).unwrap() }).to_string();
+        let mut child = unsaid(&["nudge", "--agent", "opencode"]).env("HOME", home.path()).env_remove("XDG_DATA_HOME").env_remove("CLAUDE_CONFIG_DIR").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), payload.as_bytes()).unwrap();
+        let said = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+        (said.contains("in cents"), said.contains("default export"))
+    };
+    assert_eq!(start(&[]), (true, true));
+    assert_eq!(start(&["Never use a default export\nin this project."]), (true, false));
+}
+
+#[test]
 fn a_finished_session_shows_what_the_agent_picked() {
     let (repo, home) = setup();
     let root = repo.path().canonicalize().unwrap();

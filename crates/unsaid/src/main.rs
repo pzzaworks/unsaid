@@ -176,6 +176,9 @@ enum Command {
     Agents,
     /// Set unsaid up for your coding agents: a skill and a start hook for before the work, a stop hook for after it.
     Init {
+        /// Only these agents, for example `claude,codex`.
+        #[arg(long = "agent", value_delimiter = ',', conflicts_with = "project")]
+        agents: Vec<String>,
         /// Only the skill, in this project's folders rather than your home folder.
         #[arg(long)]
         project: bool,
@@ -269,7 +272,7 @@ fn start() -> anyhow::Result<ExitCode> {
             show(&read(&candidates, &look.probes, &prompt), &look.format)?;
         }
         Command::Review { session, since, all, check, repo, json, markdown } => {
-            let project = Arc::new(Project::open(&repo.canonicalize()?)?);
+            let project = Arc::new(Project::open(&folder(&repo)?)?);
             let place = project.root().display().to_string();
             let settled = !project.settled.is_empty();
             let held = check.then(|| settled::hold(&project));
@@ -322,7 +325,7 @@ fn start() -> anyhow::Result<ExitCode> {
             }
         }
         Command::Said { words, forget, why, repo } => {
-            let (repo, words) = (hook::project(&repo.canonicalize()?), words.join(" "));
+            let (repo, words) = (hook::project(&folder(&repo)?), words.join(" "));
             if why {
                 for (saying, reasons) in said::why(&repo, &words) {
                     println!("{}", said::line(&saying));
@@ -339,7 +342,7 @@ fn start() -> anyhow::Result<ExitCode> {
             found.iter().for_each(|saying| println!("{}", said::line(saying)));
         }
         Command::Settle { decisions, said, repo } => {
-            let repo = hook::project(&repo.canonicalize()?);
+            let repo = hook::project(&folder(&repo)?);
             let read = |line: &String| Rule::read(line, &repo).with_context(|| format!("write `{line}` as `name = value`"));
             let mut rules = decisions.iter().map(read).collect::<anyhow::Result<Vec<_>>>()?;
             if !said.is_empty() || rules.is_empty() {
@@ -351,13 +354,12 @@ fn start() -> anyhow::Result<ExitCode> {
             println!("kept in {}", settled::settle(&repo, &rules)?.display());
             rules.iter().filter_map(Rule::limits).for_each(|limits| println!("{limits}"));
         }
-        Command::Init { project: false, remove } => hooks(remove)?,
-        Command::Init { project: true, remove } => {
+        Command::Init { agents, project: false, remove } => hooks(&agents, remove)?,
+        Command::Init { project: true, remove, .. } => {
             let here = std::env::current_dir()?;
             let folders = skill::folders(here.ancestors().find(|dir| dir.join(".git").exists()).unwrap_or(&here));
-            if remove {
-                skill::remove("unsaid", &folders)?;
-            } else if skill::install("unsaid", SKILL, &folders)? > 0 {
+            let left = if remove { skill::remove("unsaid", &folders) } else { skill::install("unsaid", SKILL, &folders) };
+            if left > 0 {
                 return Ok(ExitCode::FAILURE);
             }
         }
@@ -459,9 +461,14 @@ const GATED: [&str; 2] = ["claude", "codex"];
 /// Tells coding agents when to ask before they build.
 const SKILL: &str = include_str!("skill.md");
 
+/// The repository that was named, by its whole path.
+fn folder(repo: &Path) -> anyhow::Result<PathBuf> {
+    repo.canonicalize().with_context(|| format!("{} is not a folder", repo.display()))
+}
+
 /// Adds the hooks and the skill to the agents on this machine, or takes them out.
-fn hooks(remove: bool) -> anyhow::Result<()> {
-    setup::init("unsaid", SKILL, &[], remove, |host| {
+fn hooks(agents: &[String], remove: bool) -> anyhow::Result<()> {
+    setup::init("unsaid", SKILL, agents, remove, |host| {
         let mut wishes = vec![(Moment::Start, format!("nudge --agent {}", host.id))];
         // A subagent writes code too, and hears nothing of what its caller was told.
         wishes.push((Moment::Helper, format!("nudge --agent {}", host.id)));
@@ -490,7 +497,7 @@ fn nudge(agent: &str, payload: &str) -> anyhow::Result<Option<String>> {
     let mut lines: Vec<String> = settled.rules().iter().filter(passed).map(|rule| format!("- {rule}")).collect();
     // A subagent hears from another agent, so there is nothing of the user for it to note.
     let ask = (payload["hook_event_name"] != "SubagentStart").then(|| noted::ASK.to_owned());
-    let said = said::tell(&repo, lines.iter().chain(&ask).map(|line| line.chars().count() + 2).sum());
+    let said = said::tell(&repo, lines.iter().chain(&ask).map(|line| line.chars().count() + 2).sum(), &said::begun(&payload));
     // A rule that is told in the words around it needs no second line.
     lines.retain(|line| line.contains(" = ") || !said.as_ref().is_some_and(|said| said.contains(&line[2..])));
     if lines.len() > MOST {
@@ -538,7 +545,8 @@ fn gate(payload: &str) -> anyhow::Result<Option<String>> {
     if std::env::var_os("UNSAID_RUN").is_some() {
         return Ok(None);
     }
-    let Some(file) = payload["transcript_path"].as_str().map(PathBuf::from) else { return Ok(None) };
+    // A session can be told to keep no log.
+    let Some(file) = payload["transcript_path"].as_str().map(PathBuf::from).filter(|file| file.is_file()) else { return Ok(None) };
     let codex = file.file_name().is_some_and(|name| name.to_string_lossy().starts_with("rollout-"));
     let mut session = if codex { parse::codex(&file)? } else { parse::claude(&file)? };
     // The last message may not have reached the transcript yet.
@@ -608,7 +616,7 @@ fn stated(plan: &Plan) -> anyhow::Result<Vec<plan::Answer>> {
 /// The agents to start, the repository and the folder in it to start them in,
 /// once a run can begin.
 fn ready(agents: &[String], times: usize, repo: &Path, plan: bool) -> anyhow::Result<(Vec<Runner>, PathBuf, PathBuf)> {
-    let repo = repo.canonicalize()?;
+    let repo = folder(repo)?;
     run::outside(&repo)?;
     let runners = agents::specs(agents).iter().map(|spec| Runner::parse(spec, plan)).collect::<anyhow::Result<Vec<_>>>()?;
     for (at, runner) in runners.iter().enumerate() {

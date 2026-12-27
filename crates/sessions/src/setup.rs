@@ -128,7 +128,11 @@ impl Host {
 
     /// Whether `init` has set `tool` up here.
     fn has(&self, tool: &str, home: &Path) -> bool {
-        let Ok(text) = std::fs::read_to_string(self.file(tool, home)) else { return false };
+        self.has_in(tool, &self.file(tool, home))
+    }
+
+    fn has_in(&self, tool: &str, file: &Path) -> bool {
+        let Ok(text) = std::fs::read_to_string(file) else { return false };
         if matches!(self.layout, Layout::Own | Layout::Plugin) {
             return text.contains(&mark(tool));
         }
@@ -136,6 +140,27 @@ impl Host {
         let events = if self.layout == Layout::Bare { &settings } else { &settings["hooks"] };
         let groups = events.as_object().into_iter().flat_map(Map::values).filter_map(Value::as_array).flatten();
         groups.flat_map(|group| group["hooks"].as_array().into_iter().flatten().chain([group])).any(|hook| hook["command"].as_str().is_some_and(|command| runs(command, tool)))
+    }
+
+    /// Whether a variable says which folder is meant.
+    fn is_moved(&self) -> bool {
+        std::env::var_os(self.folder.0).is_some_and(|value| !value.is_empty())
+    }
+
+    /// Folders beside the usual one that the agent keeps for another account,
+    /// such as `~/.claude-work`.
+    fn others(&self, home: &Path) -> Vec<PathBuf> {
+        // What the agent itself writes there. Other programs use such names too.
+        let sign = match self.id {
+            "claude" => ".claude.json",
+            "codex" => "sessions",
+            _ => return Vec::new(),
+        };
+        let begins = format!("{}-", self.folder.1);
+        let beside = std::fs::read_dir(home).into_iter().flatten().filter_map(Result::ok).filter(|entry| entry.file_name().to_string_lossy().starts_with(&begins));
+        let mut others: Vec<PathBuf> = beside.map(|entry| entry.path()).filter(|path| path.join(sign).exists()).collect();
+        others.sort();
+        others
     }
 
     /// Where this agent looks for skills.
@@ -202,7 +227,7 @@ pub fn is_second(tool: &str) -> bool {
 }
 
 fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
+    ["HOME", "USERPROFILE"].iter().filter_map(std::env::var_os).find(|home| !home.is_empty()).map(PathBuf::from)
 }
 
 /// Homebrew keeps every version in a folder of its own and removes the old
@@ -252,18 +277,20 @@ pub fn init(tool: &str, skill: &str, only: &[String], remove: bool, wishes: impl
                 println!("{:<10} left alone: {error:#}", host.id);
             }
         }
+        // Another account may be for other work, so it is named and left to the user.
+        let others = if host.is_moved() { Vec::new() } else { host.others(&home) };
+        for other in others.iter().filter(|other| host.has_in(tool, &other.join(host.file)) == remove) {
+            let (what, flag) = if remove { ("is set up too. To take it out", " --remove") } else { ("is a folder of its own. To set it up too", "") };
+            println!("{:<10} {} {what}: {}=\"{}\" {tool} init --agent {}{flag}", "", other.display(), host.folder.0, other.display(), host.id);
+        }
     }
     if found == 0 {
         println!("{}", if remove { "No hooks to remove." } else { "No agent with hooks was found. Name one with --agent." });
     }
     let places = places(tool, only, remove, &home);
-    if remove {
-        skill::remove(tool, &places)?;
-    } else {
-        failed += skill::install(tool, skill, &places)?;
-    }
+    failed += if remove { skill::remove(tool, &places) } else { skill::install(tool, skill, &places) };
     if failed > 0 {
-        bail!("{failed} could not be set up");
+        bail!("{failed} could not be {}", if remove { "removed" } else { "set up" });
     }
     Ok(())
 }
@@ -379,6 +406,17 @@ mod tests {
         std::fs::write(prefix.path().join("bin/x"), "").unwrap();
         assert_eq!(lasting("x", program), prefix.path().join("bin/x"));
         assert_eq!(lasting("x", "/usr/bin/x".into()), Path::new("/usr/bin/x"));
+    }
+
+    #[test]
+    fn names_the_folder_of_another_account_and_no_other_folder() {
+        let home = tempfile::tempdir().unwrap();
+        for (folder, file) in [(".claude-work", ".claude.json"), (".claude-mem", "settings.json"), (".claude", ".claude.json"), (".codex-two", "sessions")] {
+            std::fs::create_dir(home.path().join(folder)).unwrap();
+            std::fs::write(home.path().join(folder).join(file), "{}").unwrap();
+        }
+        let others = |id| host_of(id).unwrap().others(home.path());
+        assert_eq!((others("claude"), others("codex"), others("gemini")), (vec![home.path().join(".claude-work")], vec![home.path().join(".codex-two")], vec![]));
     }
 
     #[test]

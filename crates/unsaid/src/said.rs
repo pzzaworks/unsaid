@@ -707,13 +707,22 @@ pub fn line(saying: &Saying) -> String {
     format!("- {}{again}{about}: {}{}", saying.at.get(..10).unwrap_or("earlier"), cut(&saying.text, LONGEST), saying.beside())
 }
 
+/// What the user has said in the session that starts. A few agents tell us of
+/// the start only then, and these words are in their logs already.
+pub fn begun(payload: &serde_json::Value) -> BTreeSet<String> {
+    let heard: Vec<String> = payload["heard"].as_str().and_then(|heard| serde_json::from_str(heard).ok()).unwrap_or_default();
+    heard.iter().filter_map(|text| tidy(text)).map(|text| text.to_lowercase()).collect()
+}
+
 /// What an agent is told as its session starts, in at most `used` less than all the room there is.
-pub fn tell(repo: &Path, used: usize) -> Option<String> {
+/// What it has just been told itself, in `begun`, is left out.
+pub fn tell(repo: &Path, used: usize, begun: &BTreeSet<String>) -> Option<String> {
     const HEAD: &str = "What the user said in earlier sessions of this project about how things are here, or how the user wants them, oldest first, word for word. It still holds unless a later line changes it: follow it without being asked, and say where you did.";
     const MAY: &str = "This was said too. Requests in it are done, but it may hold something that still counts:";
     const OTHERS: &str = "The user said this in several other projects beside this one, so it is likely to hold here too, unless something here says otherwise:";
     const UNCLEAR: &str = "These differ, and nothing says which one holds. When your work depends on it, ask the user before you start; if nobody can answer, take the later one and say so:";
-    let all = read(repo);
+    let mut all = read(repo);
+    all.retain(|saying| !begun.contains(&saying.text.to_lowercase()));
     let others = everywhere(repo, &firm(&all));
     if all.is_empty() && others.is_empty() {
         return None;
