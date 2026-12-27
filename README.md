@@ -83,7 +83,11 @@ Some things you never said to anyone. An agent settles those alone, and the next
 
 ## Features
 
-- **Remembers what you said.** After `unsaid init`, every session and subagent starts with your own words from earlier sessions. Rules come first, in your words, and errands that are over stay out. What does not fit comes along with the request it belongs to, or is found with `unsaid said <words>`.
+- **Remembers what you said.** After `unsaid init`, every session and subagent starts with your own words from earlier sessions. Rules come first, in your words, and errands that are over stay out. A request brings at most eight more that are about it, and none when nothing is. The rest is found with `unsaid said <words>`.
+- **One folder, many projects.** Start your agent above several repositories and name one of them: what you said about the others stays out. A rule that you gave in two or more of them is offered to the next one too.
+- **Knows when a word is over.** "For now" and "this week" end by themselves. A rule you had to repeat is one line that says how often.
+- **Asks when you said both.** Where two of your rules cannot both hold and nothing tells which one does, the agent is told to ask you before it starts.
+- **Tells you how it went.** When the work is done, one line says how many of your earlier rules it had to do with, how many are kept, and which is not.
 - **Nothing to maintain.** It reads the logs your agents keep anyway. `unsaid said --forget <words>` takes something back.
 - **Your words only.** What an agent claims you said does not count. Pasted text and code are left out, and so is what looks like a password or a key.
 - **After the work.** `unsaid review` reads a finished session and separates what you said, what the project already had and what the agent decided alone: limits, times, sizes, new packages, hidden errors and written assumptions. Subagents included.
@@ -155,7 +159,7 @@ unsaid ask "Add retries to the client" --agents claude,codex -n 3 --brief
 
 | Command | What it does |
 | --- | --- |
-| `unsaid said [words]` | Shows what you said in earlier sessions of this project, or only what holds these words. `--forget` stops telling agents those messages |
+| `unsaid said [words]` | Shows what you said in earlier sessions of this project, or only what holds these words. `--why` says for each message when it is told and why, and `--forget` stops telling agents those messages |
 | `unsaid review` | Reads a session that already ran and lists what the agent decided and you never said |
 | `unsaid settle [decision]...` | Keeps decisions in `.unsaid`, such as `"max retries = 5"`. Without one, it lists the rules you said, and `--said 1,3` keeps those |
 | `unsaid ask <prompt>` | Runs the prompt with every agent and compares the results |
@@ -168,9 +172,11 @@ unsaid ask "Add retries to the client" --agents claude,codex -n 3 --brief
 
 `unsaid said` reads every session that your agents have on disk for this project, its other worktrees included. A session started in a folder above counts for what it did here.
 
-The start of a session has room for about 9,000 characters. Sentences that sound like a rule go first, without the errand they were said in: "add a price column, money is always whole cents" becomes the second half. A rule that a later one replaces is left out. The others are compared with each request: those that share its less common words, or their translation, come along with it. The agent is also told how to look them up.
+The start of a session has room for about 9,000 characters. Sentences that sound like a rule go first, without the errand they were said in: "add a price column, money is always whole cents" becomes the second half. A rule that a later one replaces is left out. The others are compared with each request: at most eight that share its less common words, or their translation, come along with it. The agent is also told how to look them up.
 
-What sounds like a rule is decided by a table of word weights, 32 KB, that is part of the program. It was learnt from made-up messages in several languages, which are in [`scripts/lasting`](scripts/lasting) with the script that made it. No language model runs, and nothing is sent anywhere. It is a guess: a rule that sounds like an errand can be missed, and then it still comes along with the request it belongs to. To be sure of one, keep it:
+A rule with an end, such as "for now" or "until Friday", is told for that long: a day, a week or three weeks. "From today on" has none. In a folder that holds several repositories, each line says which of them it was about, as far as the session shows it.
+
+What sounds like a rule is decided by a table of word weights, 64 KB, that is part of the program. It was learnt from made-up messages in several languages, tidy ones and hurried ones, which are in [`scripts/lasting`](scripts/lasting) with the script that made it. No language model runs, and nothing is sent anywhere. It is a guess: a rule that sounds like an errand can be missed, and then it still comes along with the request it belongs to. To be sure of one, keep it:
 
 ```bash
 unsaid settle                        # the rules it found, with numbers
@@ -181,6 +187,7 @@ Your words stay on your machine and go only to the agent you start. Messages tha
 
 ```bash
 unsaid said "reset links"            # what did I say about them?
+unsaid said --why "reset links"      # when is it told, and why?
 unsaid said --forget "20 minutes"    # do not tell this to agents any more
 ```
 

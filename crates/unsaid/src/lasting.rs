@@ -34,7 +34,9 @@ fn small(sentence: &str) -> String {
 /// of each word, because many languages say `must not` with an ending.
 fn traits(sentence: &str, first: bool, last: bool) -> BTreeSet<usize> {
     static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}']+|[^\s\p{L}\p{N}]").expect("a valid pattern"));
-    let small = small(sentence);
+    // An address or a path is one sign: the words in it say nothing about the sentence.
+    let small: Vec<String> = small(sentence).split_whitespace().map(|word| if word.contains('/') && word.chars().count() > 3 { "/".into() } else { word.into() }).collect();
+    let small = small.join(" ");
     let words: Vec<&str> = WORDS.find_iter(&small).map(|word| if word.as_str().chars().all(char::is_numeric) { "0" } else { word.as_str() }).collect();
     let mut out = BTreeSet::new();
     let mut add = |name: String| {
@@ -88,6 +90,47 @@ static SIGNS: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// What such a sign adds.
 const SIGN: f32 = 1.5;
+
+/// For how many days a sentence says it holds, when it names a while: "for now", "today", "until Friday".
+pub fn days(sentence: &str) -> Option<i64> {
+    // What starts today has no end.
+    static OPEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:from (?:today|tonight|this \w+)|as of (?:today|now)|bugunden (?:itibaren|sonra)|ab heute|desde hoy|a partir (?:de hoy|d'aujourd'hui))\b").expect("a valid pattern"));
+    static WHILE: LazyLock<[(Regex, i64); 4]> = LazyLock::new(|| {
+        let of = |words: &str| Regex::new(&format!(r"\b(?:{words})\b")).expect("a valid pattern");
+        [
+            (of(r"today|tonight|this (?:morning|afternoon|evening|time)|for once|bugun\w*|bu (?:gece|aksam|sabah|sefer)|heute|dieses mal|hoy|esta (?:noche|vez)|aujourd'hui|cette fois"), 1),
+            (of(r"tomorrow|yarin\w*|morgen (?:noch|frueh|fruh)|manana (?:no|todavia)"), 2),
+            (of(r"this week|until (?:mon|tues|wednes|thurs|fri|satur|sun)day|till (?:mon|tues|wednes|thurs|fri|satur|sun)day|bu hafta\w*|(?:pazartesi|sali|carsamba|persembe|cuma|cumartesi|pazar)y?[ae] kadar|diese woche|bis (?:montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag)|esta semana|cette semaine"), 7),
+            (of(r"for now|for the moment|for the time being|temporar\w+|in this (?:release|version|sprint)|this (?:release|sprint)|simdilik|su anlik|gecici\w*|bu (?:surum|sprint)\w*|vorerst|erstmal|fuers erste|furs erste|por ahora|de momento|pour l'instant|pour le moment|per ora|voorlopig|na razie"), 21),
+        ]
+    });
+    let small = small(sentence);
+    if OPEN.is_match(&small) {
+        return None;
+    }
+    // "Today" in a rule for every day names no end, and in a long sentence it may be about the rest of it. "For now" always does.
+    let held = |days: i64| days < 7 && (small.split_whitespace().count() > 12 || SIGNS.is_match(&small));
+    // "We never deploy on Fridays, last time I sat here until Sunday": the while is in the story, not in the rule.
+    let beside = |words: &Regex| small.split([',', ';']).any(|part| SIGNS.is_match(part) && !words.is_match(part));
+    WHILE.iter().find(|(words, days)| words.is_match(&small) && !held(*days) && (*days > 7 || !beside(words))).map(|(_, days)| *days)
+}
+
+/// The words that speak most for a sentence holding, the strongest first.
+pub fn because(sentence: &str) -> Vec<String> {
+    const MOST: usize = 3;
+    let words = sentence.split_whitespace().map(|word| word.trim_matches(|sign: char| !sign.is_alphanumeric())).filter(|word| !word.is_empty());
+    let sum = |text: &str| traits(text, false, false).iter().map(|place| f32::from(LEARNT[HEAD + place] as i8)).sum::<f32>();
+    let bare = sum("-");
+    let mut found: Vec<(f32, &str)> = words.map(|word| (if SIGNS.is_match(&small(word)) { f32::MAX } else { sum(word) - bare }, word)).filter(|(value, _)| *value > 0.0).collect();
+    found.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut out: Vec<String> = Vec::new();
+    for (_, word) in found {
+        if out.len() < MOST && !out.iter().any(|known| known == word) {
+            out.push(word.to_owned());
+        }
+    }
+    out
+}
 
 /// How sure it is that a sentence of a message holds in later sessions too: 0 to 1.
 pub fn sure(sentence: &str, first: bool, last: bool) -> f64 {

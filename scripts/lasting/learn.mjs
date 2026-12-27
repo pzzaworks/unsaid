@@ -4,7 +4,7 @@
 // node scripts/lasting/learn.mjs --write  writes the table
 import fs from 'node:fs';
 
-const SIZE = 1 << 15, L2 = 2e-7;
+const SIZE = 1 << 16, L2 = 2e-7;
 const TABLE = new URL('../../crates/unsaid/src/lasting.bin', import.meta.url);
 
 /** As in said.rs: a dot inside `6.90` or `a.ts` ends none. */
@@ -34,8 +34,9 @@ function hash(text) {
 const MARKS = new Map([["àáâãäåąă","a"],["çćč","c"],["èéêëęě","e"],["ğ","g"],["ìíîïı","i"],["ł","l"],["ñńň","n"],["òóôõöøő","o"],["ř","r"],["ßśşšș","s"],["țť","t"],["ùúûüůű","u"],["ýÿ","y"],["źżž","z"]].flatMap(([from, to]) => [...from].map((sign) => [sign, to])));
 const plain = (text) => [...text.toLowerCase()].map((sign) => (/[\u0300-\u036f]/.test(sign) ? '' : MARKS.get(sign) ?? sign)).join('');
 
-function features(sentence, first, last) {
-  const words = plain(sentence).match(/[\p{L}\p{N}']+|[^\s\p{L}\p{N}]/gu) ?? [], set = new Set();
+function features(sentence, first, last, hurried = false) {
+  // An address or a path is one sign: the words in it say nothing about the sentence.
+  const words = plain(sentence).split(/\s+/).map((word) => ([...word].length > 3 && word.includes('/') ? '/' : word)).join(' ').match(/[\p{L}\p{N}']+|[^\s\p{L}\p{N}]/gu) ?? [], set = new Set();
   const shown = words.map((w) => (/^\p{N}+$/u.test(w) ? '0' : w));
   shown.forEach((w, i) => {
     set.add(`w ${w}`);
@@ -48,7 +49,7 @@ function features(sentence, first, last) {
   const long = shown.length;
   set.add(`l ${long < 4 ? 0 : long < 7 ? 1 : long < 12 ? 2 : long < 20 ? 3 : 4}`);
   set.add(first ? 'first' : 'later'); set.add(last ? 'last' : 'before'); if (/\p{N}/u.test(sentence)) set.add('number');
-  return [...new Set([...set].map(hash))];
+  return [...new Set([...set].filter((name) => !hurried || /^[wbc] /.test(name)).map(hash))];
 }
 
 const flat = (text) => text.replace(/\s+/g, ' ').trim();
@@ -56,11 +57,14 @@ const flat = (text) => text.replace(/\s+/g, ' ').trim();
 /** The sentences of a message, each with its places in the table and whether it holds. */
 function units(message) {
   const text = flat(message.text), rule = flat(message.rule ?? ''), from = rule ? text.indexOf(rule) : -1, list = sentences(text);
+  // Messages typed in a hurry, of the projects `c0` to `c24`, are short and come from a list of patterns.
+  // They teach what the words say, and nothing about how long a rule is or where it stands.
+  const hurried = /^c\d/.test(message.project);
   let at = 0;
   return list.map((sentence, i) => {
     const begins = text.indexOf(sentence, at);
     at = begins + sentence.length;
-    return { x: features(sentence, i === 0, i === list.length - 1), y: from >= 0 && begins < from + rule.length && from < at ? 1 : 0 };
+    return { x: features(sentence, i === 0, i === list.length - 1, hurried), y: from >= 0 && begins < from + rule.length && from < at ? 1 : 0 };
   });
 }
 

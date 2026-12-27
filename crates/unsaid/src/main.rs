@@ -5,6 +5,7 @@ mod amount;
 mod change;
 mod comments;
 mod facts;
+mod folder;
 mod git;
 mod init;
 mod lasting;
@@ -151,6 +152,9 @@ enum Command {
         /// Stop telling agents the messages that hold the words.
         #[arg(long, requires = "words")]
         forget: bool,
+        /// Also why agents hear each message, or why not.
+        #[arg(long, conflicts_with = "forget")]
+        why: bool,
         #[arg(long, default_value = ".")]
         repo: PathBuf,
     },
@@ -313,8 +317,15 @@ fn start() -> anyhow::Result<ExitCode> {
                 Err(error) => eprintln!("unsaid: {error:#}"),
             }
         }
-        Command::Said { words, forget, repo } => {
+        Command::Said { words, forget, why, repo } => {
             let (repo, words) = (hook::project(&repo.canonicalize()?), words.join(" "));
+            if why {
+                for (saying, reasons) in said::why(&repo, &words) {
+                    println!("{}", said::line(&saying));
+                    reasons.iter().for_each(|reason| println!("    {reason}"));
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
             let found = if forget { said::forget(&repo, &words)? } else { said::read(&repo) };
             let wanted = words.to_lowercase();
             let found: Vec<_> = found.iter().filter(|saying| saying.text.to_lowercase().contains(&wanted)).collect();
@@ -521,7 +532,7 @@ fn below(folder: &Path) -> Option<String> {
 fn gate(payload: &str) -> anyhow::Result<Option<String>> {
     const MOST: usize = 8;
     let payload: serde_json::Value = serde_json::from_str(payload).context("the hook payload is not JSON")?;
-    if payload["stop_hook_active"] == true || std::env::var_os("UNSAID_RUN").is_some() {
+    if std::env::var_os("UNSAID_RUN").is_some() {
         return Ok(None);
     }
     let Some(file) = payload["transcript_path"].as_str().map(PathBuf::from) else { return Ok(None) };
@@ -537,12 +548,19 @@ fn gate(payload: &str) -> anyhow::Result<Option<String>> {
     let telling = |choice: &Choice| matches!(choice.kind, Kind::Value | Kind::Package) && choice.rule && !choice.mentioned;
     let mut open: Vec<(&Path, &Choice)> = reviews.iter().flat_map(|(root, review)| review.choices.iter().map(|choice| (root.as_path(), choice))).collect();
     let rules = said::definite(&home);
-    let against = spoken::against(&session, &home, &open, &rules);
+    let held = spoken::hold(&session, &home, &open, &rules);
+    let summary = || held.summary().map(|line| serde_json::json!({ "systemMessage": line }).to_string());
+    // It was sent back once already.
+    if payload["stop_hook_active"] == true {
+        return Ok(summary());
+    }
+    let against = &held.against;
     // What you answered after the agent named it is not brought up again.
     open.retain(|(_, choice)| if choice.settled.is_some() { !choice.answered } else { telling(choice) });
+    open.retain(|(_, choice)| choice.settled.is_some() || !held.said.contains(&choice.to_string()));
     open.retain(|(_, choice)| !against.iter().any(|line| line.starts_with(&format!("- {choice} in "))));
     if open.is_empty() && against.is_empty() {
-        return Ok(None);
+        return Ok(summary());
     }
     open.sort_by_key(|(_, choice)| choice.settled.is_none());
     // Paths start where the agent did, so that two projects are told apart.

@@ -2,10 +2,12 @@
 //! where that can be told for sure: another number, a package that was turned
 //! down, a file that was to be left alone.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::LazyLock;
 
 use agent_sessions::seek::stems;
+use agent_sessions::words::cut;
 use agent_sessions::{Action, Event, EventKind, Session, actions};
 use regex::Regex;
 
@@ -17,8 +19,8 @@ use crate::said::{SURE, Saying};
 /// Words of a name that say what kind of number it is, not what it is about.
 const PLAIN: &[&str] = &["max", "min", "limit", "count", "size", "defau", "ttl", "timeo", "time", "durat", "total", "numbe", "lengt", "expir", "value", "allow", "day", "hour", "minut", "secon", "week", "month", "year", "inter", "after", "age", "lifet", "windo"];
 
-/// The rule that a value goes against: it is about the same thing, and none of its numbers is this one.
-fn other_number<'a>(choice: &Choice, rules: &'a [Saying]) -> Option<&'a Saying> {
+/// The rule about the thing that a value is for, and whether one of its numbers is this one.
+fn number<'a>(choice: &Choice, rules: &'a [Saying]) -> Option<(&'a Saying, bool)> {
     let pick = choice.pick();
     // `DAY_MS` is no limit, only a unit.
     let name = amount::unit(&choice.question).0.split(' ').filter(|word| !amount::is_unit(word)).collect::<Vec<_>>().join(" ");
@@ -39,7 +41,7 @@ fn other_number<'a>(choice: &Choice, rules: &'a [Saying]) -> Option<&'a Saying> 
         let words = stems(&rule.text);
         !about.is_empty() && !other_end(&rule.text) && about.iter().all(|word| words.contains(word)) && Prose::new(&rule.text).gives_like(&pick) && sure(&rule.text, true, true) >= least
     })?;
-    (!Prose::new(&rule.text).answers(&pick)).then_some(rule)
+    Some((rule, Prose::new(&rule.text).answers(&pick)))
 }
 
 /// The rule that turns a package down: "no moment here", "date-fns statt moment".
@@ -51,17 +53,22 @@ fn turned_down<'a>(name: &str, rules: &'a [Saying]) -> Option<&'a Saying> {
     rules.iter().rev().find(|rule| turned.is_match(&rule.text.to_lowercase()))
 }
 
-/// The rule that says to leave a file or its folder alone.
-fn left_alone<'a>(file: &str, rules: &'a [Saying]) -> Option<&'a Saying> {
+/// The files and folders that a rule says to leave alone.
+fn alone(rule: &str) -> impl Iterator<Item = &str> {
     static ALONE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)\b(?:lea?ve?\b.*\balone|(?:don'?t|do not|never|nobody|no one) (?:touch|edit|change)\w*|hands off|off limits|read.?only|dokunma|elleme|de[gğ]i[sş]tirme(?:yin)?\b|nicht anfassen|finger weg|l[aä]sst? .*in ruhe|no (?:lo |la |los |las )?toques|ne (?:pas )?touche[rz]?\b)").expect("a valid pattern")
     });
     static PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\w@.\[\]-]*(?:/[\w@.\[\]-]+)+/?|[\w-]+\.\w{1,5}\b").expect("a valid pattern"));
+    let says = ALONE.is_match(rule);
+    PATH.find_iter(rule).filter(move |_| says).map(|path| path.as_str().trim_start_matches("./").trim_end_matches(['/', '.']))
+}
+
+/// The rule that says to leave a file or its folder alone.
+fn left_alone<'a>(file: &str, rules: &'a [Saying]) -> Option<&'a Saying> {
     let holds = |path: &str| {
-        let path = path.trim_start_matches("./").trim_end_matches(['/', '.']);
         file == path || file.strip_prefix(path).is_some_and(|rest| rest.starts_with('/')) || !path.contains('/') && file.rsplit('/').next() == Some(path)
     };
-    rules.iter().rev().find(|rule| ALONE.is_match(&rule.text) && PATH.find_iter(&rule.text).any(|path| holds(path.as_str())))
+    rules.iter().rev().find(|rule| alone(&rule.text).any(holds))
 }
 
 /// Whether the agent spoke of the file after it changed it, and the user went on.
@@ -70,16 +77,41 @@ fn accepted(after: &[Event], name: &str) -> bool {
     told.is_some_and(|at| after[at..].iter().any(|event| matches!(event.kind, EventKind::User(_))))
 }
 
-/// Everything in a session that goes against a rule, as a line for each: what
-/// it is, and what the user had said. Words of this session win over older ones.
-pub fn against(session: &Session, repo: &Path, choices: &[(&Path, &Choice)], rules: &[Saying]) -> Vec<String> {
+/// How a session's work stands to the rules of earlier ones.
+#[derive(Debug, Default)]
+pub struct Held {
+    /// What goes against a rule, as a line for each: what it is, and what the user had said.
+    pub against: Vec<String>,
+    /// The values that are as the user said, so there is nothing to tell about them.
+    pub said: Vec<String>,
+    kept: BTreeSet<String>,
+    broken: BTreeSet<String>,
+}
+
+impl Held {
+    /// How many of the rules that the work had to do with it keeps, in one line for the user.
+    pub fn summary(&self) -> Option<String> {
+        let kept = self.kept.difference(&self.broken).count();
+        let all = kept + self.broken.len();
+        let which = |rules: &BTreeSet<String>| rules.iter().map(|rule| format!("\"{}\"", cut(rule, 60))).collect::<Vec<_>>().join(", ");
+        let not = if self.broken.is_empty() { String::new() } else { format!(". Not kept: {}", which(&self.broken)) };
+        (all > 0).then(|| format!("unsaid: {kept} of {all} {} kept that you gave in earlier sessions and this work had to do with{not}", if all == 1 { "rule is" } else { "rules are" }))
+    }
+}
+
+/// Holds everything in a session to the rules. Words of this session win over older ones.
+pub fn hold(session: &Session, repo: &Path, choices: &[(&Path, &Choice)], rules: &[Saying]) -> Held {
     let asked: String = session.events.iter().filter_map(|event| if let EventKind::User(text) = &event.kind { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join("\n");
     // Its own requests are on disk like the earlier ones.
     let said_now = asked.split_whitespace().collect::<Vec<_>>().join(" ");
     let rules: Vec<Saying> = rules.iter().filter(|rule| !said_now.contains(&rule.text)).cloned().collect();
     let rules = rules.as_slice();
     let mut out = Vec::new();
+    let mut kept = BTreeSet::new();
+    let mut said = Vec::new();
+    let mut broken = BTreeSet::new();
     let mut tell = |what: String, rule: &Saying| {
+        broken.insert(rule.text.clone());
         let line = format!("- {what}, but on {} the user said: \"{}\"", rule.at.get(..10).unwrap_or("an earlier day"), rule.text);
         if !out.contains(&line) {
             out.push(line);
@@ -87,24 +119,35 @@ pub fn against(session: &Session, repo: &Path, choices: &[(&Path, &Choice)], rul
     };
     for (root, choice) in choices.iter().filter(|(_, choice)| choice.settled.is_none() && !choice.answered) {
         let rule = match choice.kind {
-            Kind::Value => other_number(choice, rules),
+            Kind::Value => match number(choice, rules) {
+                Some((rule, true)) => {
+                    kept.insert(rule.text.clone());
+                    said.push(choice.to_string());
+                    None
+                }
+                found => found.map(|(rule, _)| rule),
+            },
             Kind::Package => turned_down(choice.question.trim_start_matches("package "), rules),
             _ => None,
         };
         let file = root.join(&choice.file);
         rule.into_iter().for_each(|rule| tell(format!("{choice} in {}:{}", file.strip_prefix(repo).unwrap_or(&file).display(), choice.line), rule));
     }
+    let mut wrote = false;
     for (at, event) in session.events.iter().enumerate() {
         let EventKind::Call { name, input, .. } = &event.kind else { continue };
         for action in actions(name, input) {
             let Action::Write { path, .. } = action else { continue };
+            wrote = true;
             let path = Path::new(&path);
             let Some(file) = (if path.is_absolute() { path.strip_prefix(repo).ok() } else { Some(path) }).and_then(Path::to_str) else { continue };
             let name = file.rsplit('/').next().unwrap_or(file);
             left_alone(file, rules).filter(|_| !asked.contains(name) && !accepted(&session.events[at..], name)).into_iter().for_each(|rule| tell(format!("you changed {file}"), rule));
         }
     }
-    out
+    // Work that wrote something could have changed those files too.
+    kept.extend(rules.iter().filter(|rule| wrote && alone(&rule.text).any(|path| path.contains(['/', '.']) && repo.join(path).exists())).map(|rule| rule.text.clone()));
+    Held { against: out, said, kept, broken }
 }
 
 #[cfg(test)]
@@ -113,7 +156,7 @@ mod tests {
     use crate::facts::Pick;
 
     fn rules(texts: &[&str]) -> Vec<Saying> {
-        texts.iter().enumerate().map(|(day, text)| Saying { at: format!("2026-12-{:02}T10:00:00Z", day + 1), text: (*text).into() }).collect()
+        texts.iter().enumerate().map(|(day, text)| Saying { at: format!("2026-12-{:02}T10:00:00Z", day + 1), text: (*text).into(), ..Saying::default() }).collect()
     }
 
     fn value(question: &str, answer: &str) -> Choice {
@@ -123,7 +166,7 @@ mod tests {
     #[test]
     fn another_number_for_the_same_thing_goes_against_a_rule() {
         let rules = rules(&["reset links die after 20 minutes", "bizde şifre asla 12 karakterden kısa olmasın", "sms maximal 160 zeichen, telefon ist egal", "reset links die after 45 minutes"]);
-        let found = |question: &str, answer: &str| other_number(&value(question, answer), &rules).map(|rule| rule.at[8..10].to_owned());
+        let found = |question: &str, answer: &str| number(&value(question, answer), &rules).filter(|(_, kept)| !kept).map(|(rule, _)| rule.at[8..10].to_owned());
         assert_eq!(found("reset link ttl minutes", "30").as_deref(), Some("04"), "the later rule counts");
         assert_eq!(found("reset link ttl minutes", "45"), None);
         assert_eq!(found("reset link ttl ms", "2700000"), None, "45 minutes in another unit");
@@ -131,7 +174,7 @@ mod tests {
         assert_eq!(found("invoice ttl minutes", "30"), None, "nobody spoke of invoices");
         assert_eq!(found("max attempts", "3"), None);
         assert_eq!(found("password max length", "128"), None, "the rule is about the least");
-        let inside = |file: &str| other_number(&Choice { file: file.into(), ..value("min length", "8") }, &rules).map(|rule| rule.at[8..10].to_owned());
+        let inside = |file: &str| number(&Choice { file: file.into(), ..value("min length", "8") }, &rules).filter(|(_, kept)| !kept).map(|(rule, _)| rule.at[8..10].to_owned());
         assert_eq!((inside("src/password.mjs").as_deref(), inside("src/name.mjs")), (Some("02"), None), "the file says what it is about");
     }
 

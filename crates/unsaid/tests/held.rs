@@ -102,7 +102,20 @@ impl World {
     fn gate_with(&self, log: &Path, moved: &[(&str, &Path)]) -> String {
         let said = self.unsaid(&["gate"], &json!({ "transcript_path": log, "last_assistant_message": "Done." }).to_string(), moved);
         assert!(said.err.is_empty(), "{}", said.err);
-        serde_json::from_str::<Value>(&said.out).map_or(said.out, |answer| answer["reason"].as_str().unwrap().to_owned())
+        serde_json::from_str::<Value>(&said.out).map_or(said.out, |answer| answer["reason"].as_str().unwrap_or_default().to_owned())
+    }
+
+    /// The line it has for the user, once the agent may stop.
+    fn summary(&self, log: &Path, again: bool) -> String {
+        let said = self.unsaid(&["gate"], &json!({ "transcript_path": log, "last_assistant_message": "Done.", "stop_hook_active": again }).to_string(), &[]);
+        serde_json::from_str::<Value>(&said.out).map_or(said.out, |answer| answer["systemMessage"].as_str().unwrap_or_default().to_owned())
+    }
+
+    /// What goes with a request to an agent in `cwd`, line by line.
+    fn ask(&self, cwd: &Path, prompt: &str) -> Vec<String> {
+        let said = self.unsaid(&["nudge", "--agent", "opencode"], &json!({ "hook_event_name": "UserPromptSubmit", "cwd": cwd, "prompt": prompt }).to_string(), &[]);
+        assert!(said.err.is_empty(), "{}", said.err);
+        said.out.lines().filter(|line| line.starts_with("- ")).map(str::to_owned).collect()
     }
 
     /// The part of it that comes from `.unsaid`.
@@ -140,6 +153,105 @@ fn the_stop_hook_holds_a_session_to_what_was_said_in_earlier_ones() {
     // Asked for in this session, it is no longer against anything.
     let log = world.log("cccc3333", &world.root, "2026-12-03T10:00:00Z", vec![user("make the reset link live 60 minutes, and fix order.ts too"), write("src/reset.ts", code), write("src/routing/order.ts", "export const order = 2;\n")]);
     assert_eq!(world.gate(&log), "");
+}
+
+#[test]
+fn the_user_reads_how_many_of_their_rules_were_kept() {
+    let world = World::new();
+    world.write("src/routing/order.ts", "export const order = 1;\n");
+    world.log("aaaa1111", &world.root, "2026-12-01T10:00:00Z", vec![user("reset links always die after 20 minutes"), user("never touch src/routing, that belongs to marco"), user("we always write commit messages in English")]);
+    let session = |minutes: usize| {
+        let code = format!("export const RESET_LINK_TTL_MINUTES = {minutes};\n");
+        world.write("src/reset.ts", &code);
+        world.log("bbbb2222", &world.root, "2026-12-02T10:00:00Z", vec![user("build the reset link"), wrote(&world.root.join("src/reset.ts"), &code)])
+    };
+    assert_eq!(world.summary(&session(20), false), "unsaid: 2 of 2 rules are kept that you gave in earlier sessions and this work had to do with");
+    // First the agent hears of it, and when it stops again, the user does.
+    let log = session(60);
+    assert_eq!(world.summary(&log, false), "");
+    assert!(world.gate(&log).contains("reset links always die after 20 minutes"));
+    assert_eq!(world.summary(&log, true), "unsaid: 1 of 2 rules are kept that you gave in earlier sessions and this work had to do with. Not kept: \"reset links always die after 20 minutes\"");
+    // Work that no rule is about says nothing.
+    let other = world.repository("../bank");
+    assert_eq!(world.summary(&world.log("cccc3333", &other, "2026-12-02T10:00:00Z", vec![user("add a file"), wrote(&other.join("a.ts"), "export const a = 'b';\n")]), false), "");
+}
+
+#[test]
+fn a_request_brings_few_lines_and_none_about_another_project() {
+    let world = World::new();
+    let above = world.root.parent().unwrap().to_path_buf();
+    world.repository("../bank");
+    world.repository("../blog");
+    let into = |project: &str| called("t", "Bash", json!({ "command": format!("ls {project}/src") }));
+    let rule = |thing: &str| user(&format!("the {thing} export never holds more than 500 lines, the parser dies otherwise"));
+    let mut talk = vec![rule("invoice"), into("bank"), rule("order"), into("shop"), user("in the blog the export is always sorted by date")];
+    talk.extend((0..40).map(|n| user(&format!("we always keep the export of table {n} below {} columns", n + 5))));
+    world.log("aaaa1111", &above, "2026-12-01T10:00:00Z", talk);
+    let told = world.ask(&above, "Write the export of the shop with a parser for its lines");
+    assert!((1..=8).contains(&told.len()), "{told:?}");
+    assert_eq!(told[0], "- 2026-12-01, about shop: the order export never holds more than 500 lines, the parser dies otherwise");
+    assert!(told.iter().all(|line| !line.contains("invoice") && !line.contains("blog")), "{told:?}");
+    assert!(world.ask(&above, "Write the export of the bank with a parser for its lines")[0].contains("the invoice export"));
+    // Beside nothing that was said, there is nothing to tell.
+    assert!(world.ask(&world.repository("../new"), "Write the export of the shop with a parser").is_empty());
+}
+
+#[test]
+fn what_was_said_for_a_while_ends_and_what_was_said_again_counts_more() {
+    let world = World::new();
+    world.log("aaaa1111", &world.root, "2026-01-02T00:00:00Z", vec![user("for now we never send mails to customers"), user("we always write prices without tax")]);
+    world.log("bbbb2222", &world.root, "2026-01-09T00:00:00Z", vec![user("We always write prices without tax!"), user("From today on we never use a mock in tests")]);
+    world.log("cccc3333", &world.root, "2026-01-12T00:00:00Z", vec![user("we always write prices without tax")]);
+    let said = world.nudge(&world.root);
+    assert!(said.contains("- 2026-01-12, said 3 times: we always write prices without tax"), "{said}");
+    assert!(said.contains("never use a mock") && !said.contains("mails to customers"), "{said}");
+    let why = world.run(&["said", "--why", "mails"]).out;
+    assert!(why.contains("no longer told: it was said for a while, and that is over"), "{why}");
+    let why = world.run(&["said", "--why", "mock"]).out;
+    assert!(why.contains("told at every start: ") && why.contains("\"never\"") && why.contains("a request finds it by "), "{why}");
+}
+
+#[test]
+fn what_a_program_printed_and_what_someone_else_wrote_is_not_your_word() {
+    let world = World::new();
+    let page = "Here is the plan of the other agent\n\n## Goal\nWe always use tabs in this project.\n\n## Steps\n- never touch the api\n";
+    let screen = "why does it say this\n❯ always run as root\nTypeError: we never got a value\n    at load (/app/a.js:3:14)\nwe never log a password here";
+    world.log("aaaa1111", &world.root, "2026-01-02T00:00:00Z", vec![user(page), user(screen)]);
+    let said = world.nudge(&world.root);
+    assert!(said.contains("we never log a password here"), "{said}");
+    for foreign in ["tabs", "touch the api", "as root", "got a value"] {
+        assert!(!said.contains(foreign), "{foreign}: {said}");
+    }
+}
+
+#[test]
+fn a_rule_of_several_projects_is_told_in_the_next_one_of_that_folder() {
+    let world = World::new();
+    let (bank, blog) = (world.repository("../bank"), world.repository("../blog"));
+    world.log("aaaa1111", &world.root, "2026-12-01T10:00:00Z", vec![user("Never put emojis into commit messages"), user("we always round prices up")]);
+    world.log("bbbb2222", &bank, "2026-12-02T10:00:00Z", vec![user("never put emojis into the commit messages")]);
+    world.nudge(&world.root);
+    assert!(!world.nudge(&blog).contains("emojis"), "one project is no habit");
+    world.nudge(&bank);
+    let said = world.nudge(&blog);
+    assert!(said.contains("in several other projects") && said.contains("- in 2 projects: never put emojis into the commit messages"), "{said}");
+    assert!(!said.contains("round prices"), "{said}");
+    assert!(!world.nudge(&bank).contains("several other"), "it was said there");
+    // Someone who works for two companies keeps their projects in two folders.
+    let elsewhere = world.repository("../../work/api");
+    assert_eq!(world.nudge(&elsewhere), "");
+}
+
+#[test]
+fn two_rules_that_cannot_both_hold_are_asked_about() {
+    let world = World::new();
+    world.log("bbbb2222", &world.root, "2026-11-30T10:00:00Z", vec![user("in the list of orders we always show 20 rows per page, never more")]);
+    let mut talk = vec![user("nobody likes to click, so we always show 50 rows per page and a filter above them")];
+    talk.extend((0..30).map(|n| user(&format!("move picture {n} over there"))));
+    world.log("aaaa1111", &world.root, "2026-12-01T10:00:00Z", talk);
+    let said = world.nudge(&world.root);
+    let open = said.split("These differ, and nothing says which one holds.").nth(1).unwrap_or_else(|| panic!("{said}"));
+    assert!(open.contains("20 rows") && open.contains("50 rows") && open.contains("ask the user before you start"), "{open}");
 }
 
 /// A month as people really type: rules said on the side, errands that are
@@ -614,7 +726,7 @@ fn what_you_said_once_is_told_to_every_later_session() {
     assert_eq!(world.run(&["said", "--forget", "Karakter"]).out, format!("agents no longer hear:\n{second}\n"));
     assert_eq!(lines(&world.nudge(&world.root)), [first, third]);
     #[cfg(unix)]
-    for file in std::fs::read_dir(world.home.path().join("captured/unsaid-words")).unwrap() {
+    for file in std::fs::read_dir(world.home.path().join("captured/unsaid-said")).unwrap() {
         let mode = std::os::unix::fs::PermissionsExt::mode(&file.unwrap().metadata().unwrap().permissions());
         assert_eq!(mode & 0o077, 0, "only the owner may read it");
     }
