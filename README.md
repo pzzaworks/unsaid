@@ -336,7 +336,7 @@ A small web shop with nine pasts of 200 messages each and 17 rules somewhere in 
 | Rules kept, Qwen4 Max, has none | 3 of 23 | 23 of 23 |
 | Rules kept, DeepSeek V4.1 Flash, has none | 9 of 23 | 23 of 23 |
 
-With its memory on, Opus lost rules in two of the nine pasts, always those of which that memory had no note. A session with it cost $0.16 with Unsaid and $0.13 without. In nine other projects with 100, 300 or 600 messages, the rule that a request needs reached the agent in 27,567 of 30,375 cases. Full write-up: [Said in passing](https://unsaid.pzza.works/research/said-in-passing).
+With its memory on, Opus lost rules in two of the nine pasts, always those of which that memory had no note. A session with it cost $0.16 with Unsaid and $0.13 without. With 600 more messages in two of the pasts, Opus kept 43 of 46 rules with its memory on and 8 of 46 with it off, and all 46 with Unsaid both times. In nine other projects with 100, 300 or 600 messages, the rule that a request needs reached the agent in 4,020 of 4,050 cases. Full write-up: [Said in passing](https://unsaid.pzza.works/research/said-in-passing).
 
 Ten short sessions with Opus 5.6 on a small login server. In most of them we dropped a rule on the way, while asking for something else: 14 characters for a password, 3 tries and then 10 minutes, 45 minutes for a reset link after it had been 20. Then new sessions built four features, three times each, and we started every server and tried the rules:
 
