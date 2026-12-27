@@ -19,6 +19,9 @@ use crate::said::{SURE, Saying};
 /// Words of a name that say what kind of number it is, not what it is about.
 const PLAIN: &[&str] = &["max", "min", "limit", "count", "size", "defau", "ttl", "timeo", "time", "durat", "total", "numbe", "lengt", "expir", "value", "allow", "day", "hour", "minut", "secon", "week", "month", "year", "inter", "after", "age", "lifet", "windo"];
 
+/// Names of files that say nothing about what the numbers in them are for.
+const ANY: &[&str] = &["id", "ids", "index", "main", "app", "util", "helpe", "commo", "share", "confi", "setti", "const", "type", "lib", "core", "base", "model", "store", "serve"];
+
 /// The rule about the thing that a value is for, and whether one of its numbers is this one.
 fn number<'a>(choice: &Choice, rules: &'a [Saying]) -> Option<(&'a Saying, bool)> {
     let pick = choice.pick();
@@ -30,14 +33,16 @@ fn number<'a>(choice: &Choice, rules: &'a [Saying]) -> Option<(&'a Saying, bool)
     let named = Some(telling(&name)).filter(|words| !words.is_empty());
     // That is a weaker hint, so the sentence has to sound like a rule for sure.
     let least = if named.is_some() { 0.0 } else { SURE };
-    let about = named.unwrap_or_else(|| telling(file));
+    let about = named.unwrap_or_else(|| telling(file).into_iter().filter(|word| !ANY.contains(&word.as_str())).collect());
     // "At least 14" says nothing about the most.
     static LEAST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:at least|min\w*|no less than|en az|mindestens|wenigstens|al menos|m[ií]nimo|au moins|almeno|ten minste|co najmniej)\b|k[ıi]sa olmas[ıi]n").expect("a valid pattern"));
     static MOST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:at most|max\w*|no more than|not more than|up to|en fazla|en [cç]ok|h[oö]chstens|como mucho|m[aá]ximo|au plus|al massimo|hooguit|najwy[zż]ej)\b").expect("a valid pattern"));
     let word = |words: &[&str]| choice.question.split(' ').any(|word| words.contains(&word));
     let other_end = |text: &str| word(&["max", "maximum", "most"]) && LEAST.is_match(text) && !MOST.is_match(text) || word(&["min", "minimum", "least"]) && MOST.is_match(text) && !LEAST.is_match(text);
+    // "Merge the entries 311 and 1290" names two things and limits nothing.
+    static ENTRY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:#|\b(?:ids?|nr|no|entr(?:y|ies)|tickets?|issues?|row|line)\b\.?:? ?#?)\d").expect("a valid pattern"));
     // The last word on it counts.
-    let rule = rules.iter().rev().find(|rule| {
+    let rule = rules.iter().filter(|rule| !ENTRY.is_match(&rule.text)).rev().find(|rule| {
         let words = stems(&rule.text);
         !about.is_empty() && !other_end(&rule.text) && about.iter().all(|word| words.contains(word)) && Prose::new(&rule.text).gives_like(&pick) && sure(&rule.text, true, true) >= least
     })?;
@@ -161,6 +166,14 @@ mod tests {
 
     fn value(question: &str, answer: &str) -> Choice {
         Choice::new(Kind::Value, Pick { question: question.into(), answer: answer.into() }, "src/a.ts".into(), 3, None)
+    }
+
+    #[test]
+    fn the_number_of_an_entry_is_no_limit() {
+        let rules = [Saying { at: "2026-12-01".into(), text: "always merge the double entries of Lola, ids 311 and 1290, when the owner is the same".into(), ..Saying::default() }];
+        for file in ["src/ids.mjs", "src/entries.mjs", "src/owner.mjs"] {
+            assert!(number(&Choice { file: file.into(), ..value("length", "10") }, &rules).is_none(), "{file}");
+        }
     }
 
     #[test]
